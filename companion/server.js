@@ -1,0 +1,501 @@
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import os from 'node:os';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const HOST = '127.0.0.1';
+const PORT = Number(process.env.GOD_PORT) || 43123;
+const DEFAULT_TIMEOUT_MS = 120_000;
+const MAX_OUTPUT_BYTES = 256 * 1024;
+const SHELL_BIN = process.env.GOD_SHELL || '/bin/bash';
+const X11_DISPLAY = process.env.DISPLAY || ':0';
+
+const CONFIG_DIR = path.join(os.homedir(), '.config', 'gemini-on-duty');
+const TOKEN_FILE = path.join(CONFIG_DIR, 'token');
+const jobs = new Map();
+const activeProcs = new Set();
+
+function loadOrCreateToken(rotate = false) {
+  fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+  if (!rotate && fs.existsSync(TOKEN_FILE)) {
+    const existing = fs.readFileSync(TOKEN_FILE, 'utf8').trim().toUpperCase();
+    if (existing.length >= 8) return existing;
+  }
+  const fresh = crypto.randomBytes(8).toString('hex').toUpperCase();
+  fs.writeFileSync(TOKEN_FILE, `${fresh}\n`, { mode: 0o600 });
+  return fresh;
+}
+
+const PAIRING_CODE = loadOrCreateToken(process.argv.includes('--rotate-token'));
+
+function baseEnv() {
+  return { ...process.env, DISPLAY: X11_DISPLAY, TERM: 'dumb' };
+}
+
+function expandPath(p) {
+  if (!p || p === '~') return os.homedir();
+  if (p.startsWith('~/')) return path.join(os.homedir(), p.slice(2));
+  return path.resolve(p);
+}
+
+function hasCommand(cmd) {
+  return spawnSync('which', [cmd], { stdio: 'ignore' }).status === 0;
+}
+
+function copyToClipboard(text) {
+  if (!hasCommand('xclip')) return false;
+  const proc = spawn('xclip', ['-selection', 'clipboard'], {
+    stdio: ['pipe', 'ignore', 'ignore'],
+    detached: true,
+    env: baseEnv(),
+  });
+  proc.on('error', () => {});
+  proc.stdin.write(text);
+  proc.stdin.end();
+  proc.unref();
+  return true;
+}
+
+function killProcessGroup(pid, signal = 'SIGKILL') {
+  if (!pid) return false;
+  try {
+    process.kill(-pid, signal);
+    return true;
+  } catch {
+    try {
+      process.kill(pid, signal);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function abortAll() {
+  let killed = 0;
+  for (const entry of activeProcs) {
+    entry.aborted = true;
+    if (killProcessGroup(entry.child.pid, 'SIGKILL')) killed += 1;
+  }
+  activeProcs.clear();
+
+  for (const job of jobs.values()) {
+    if (job.running) {
+      if (killProcessGroup(job.pid, 'SIGKILL')) killed += 1;
+      job.running = false;
+    }
+  }
+  console.log(`[ABORT] Menghentikan paksa ${killed} proses aktif.`);
+  return killed;
+}
+
+// --- 1. SHELL & BACKGROUND JOBS ---
+function runCommand(command, cwd = os.homedir(), timeoutMs = DEFAULT_TIMEOUT_MS, background = false) {
+  const workdir = expandPath(cwd);
+
+  if (background) {
+    const jobId = crypto.randomBytes(3).toString('hex');
+    const logFile = path.join(os.tmpdir(), `god-job-${jobId}.log`);
+    const outFd = fs.openSync(logFile, 'a');
+
+    const child = spawn(SHELL_BIN, ['-c', command], {
+      cwd: workdir,
+      detached: true,
+      stdio: ['ignore', outFd, outFd],
+      env: baseEnv(),
+    });
+
+    const meta = {
+      jobId,
+      pid: child.pid,
+      command,
+      cwd: workdir,
+      logFile,
+      startedAt: new Date().toISOString(),
+      running: true,
+      exitCode: null,
+    };
+    jobs.set(jobId, meta);
+
+    child.on('close', (code) => {
+      meta.running = false;
+      meta.exitCode = code;
+      try { fs.closeSync(outFd); } catch {}
+    });
+
+    child.unref();
+    return Promise.resolve({ ok: true, background: true, ...meta });
+  }
+
+  return new Promise((resolve) => {
+    const child = spawn(SHELL_BIN, ['-c', command], {
+      cwd: workdir,
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: baseEnv(),
+    });
+
+    const entry = { child, aborted: false };
+    activeProcs.add(entry);
+
+    let stdout = '';
+    let stderr = '';
+    let truncated = false;
+    let timedOut = false;
+
+    const append = (current, chunk) => {
+      if (Buffer.byteLength(current) >= MAX_OUTPUT_BYTES) {
+        truncated = true;
+        return current;
+      }
+      return current + chunk.toString('utf8');
+    };
+
+    child.stdout.on('data', (d) => { stdout = append(stdout, d); });
+    child.stderr.on('data', (d) => { stderr = append(stderr, d); });
+
+    const timer = timeoutMs > 0 ? setTimeout(() => {
+      timedOut = true;
+      killProcessGroup(child.pid, 'SIGTERM');
+      setTimeout(() => killProcessGroup(child.pid, 'SIGKILL'), 2000);
+    }, timeoutMs) : null;
+
+    const finish = (res) => {
+      activeProcs.delete(entry);
+      if (timer) clearTimeout(timer);
+      resolve(res);
+    };
+
+    child.on('error', (err) => {
+      finish({ ok: false, exitCode: -1, stdout, stderr: err.message, timedOut, truncated, aborted: entry.aborted });
+    });
+
+    child.on('close', (code) => {
+      finish({
+        ok: code === 0 && !timedOut && !entry.aborted,
+        exitCode: code,
+        stdout,
+        stderr,
+        timedOut,
+        truncated,
+        aborted: entry.aborted,
+      });
+    });
+  });
+}
+
+// --- 2. FILE SYSTEM API ---
+function handleFs(body) {
+  const { action } = body;
+  const target = expandPath(body.path);
+
+  if (action === 'read') {
+    const content = fs.readFileSync(target, 'utf8');
+    const lines = content.split('\n');
+    const start = Math.max(0, Number(body.startLine || 1) - 1);
+    const end = body.endLine ? Number(body.endLine) : lines.length;
+    return { ok: true, path: target, totalLines: lines.length, content: lines.slice(start, end).join('\n') };
+  }
+
+  if (action === 'write') {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, String(body.content ?? ''), 'utf8');
+    return { ok: true, path: target, bytes: Buffer.byteLength(String(body.content ?? '')) };
+  }
+
+  if (action === 'append') {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.appendFileSync(target, String(body.content ?? ''), 'utf8');
+    return { ok: true, path: target };
+  }
+
+  if (action === 'patch') {
+    const current = fs.readFileSync(target, 'utf8');
+    const oldText = String(body.oldText ?? '');
+    const newText = String(body.newText ?? '');
+    if (!oldText || !current.includes(oldText)) throw new Error('oldText tidak ditemukan di file target');
+    const updated = body.replaceAll ? current.replaceAll(oldText, newText) : current.replace(oldText, newText);
+    fs.writeFileSync(target, updated, 'utf8');
+    return { ok: true, path: target };
+  }
+
+  if (action === 'list') {
+    const entries = fs.readdirSync(target, { withFileTypes: true }).map((d) => ({
+      name: d.name,
+      type: d.isDirectory() ? 'dir' : d.isSymbolicLink() ? 'link' : 'file',
+    }));
+    return { ok: true, path: target, entries };
+  }
+
+  if (action === 'delete') {
+    fs.rmSync(target, { recursive: Boolean(body.recursive), force: true });
+    return { ok: true, deleted: target };
+  }
+
+  throw new Error(`Action fs tidak dikenal: ${action}`);
+}
+
+// --- 3. X11 GUI CONTROL (async + abortable) ---
+function runTool(bin, args, timeoutMs = 15_000) {
+  return new Promise((resolve, reject) => {
+    if (!hasCommand(bin)) return reject(new Error(`Tool '${bin}' belum terpasang`));
+
+    const child = spawn(bin, args, {
+      detached: true,
+      env: baseEnv(),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const entry = { child, aborted: false };
+    activeProcs.add(entry);
+
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
+    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+
+    const timer = setTimeout(() => killProcessGroup(child.pid, 'SIGKILL'), timeoutMs);
+
+    const cleanup = () => {
+      activeProcs.delete(entry);
+      clearTimeout(timer);
+    };
+
+    child.on('error', (err) => {
+      cleanup();
+      reject(err);
+    });
+
+    child.on('close', (code) => {
+      cleanup();
+      if (entry.aborted) return reject(new Error('Dihentikan pengguna (ABORT)'));
+      if (code !== 0) return reject(new Error((stderr || stdout || `${bin} exit ${code}`).trim()));
+      resolve(stdout.trim());
+    });
+  });
+}
+
+async function handleGui(body) {
+  const { action } = body;
+
+  switch (action) {
+    case 'mouse_pos':
+      return { ok: true, output: await runTool('xdotool', ['getmouselocation']) };
+    case 'move':
+      await runTool('xdotool', ['mousemove', '--sync', String(body.x), String(body.y)]);
+      return { ok: true };
+    case 'click':
+      await runTool('xdotool', ['mousemove', '--sync', String(body.x), String(body.y), 'click', String(body.button || 1)]);
+      return { ok: true };
+    case 'doubleclick':
+      await runTool('xdotool', ['mousemove', '--sync', String(body.x), String(body.y), 'click', '--repeat', '2', '--delay', '80', '1']);
+      return { ok: true };
+    case 'rightclick':
+      await runTool('xdotool', ['mousemove', '--sync', String(body.x), String(body.y), 'click', '3']);
+      return { ok: true };
+    case 'drag':
+      await runTool('xdotool', [
+        'mousemove', '--sync', String(body.x1), String(body.y1),
+        'mousedown', '1',
+        'mousemove', '--sync', String(body.x2), String(body.y2),
+        'mouseup', '1',
+      ]);
+      return { ok: true };
+    case 'scroll': {
+      const btn = body.direction === 'up' ? '4' : '5';
+      const args = [];
+      if (body.x != null && body.y != null) args.push('mousemove', '--sync', String(body.x), String(body.y));
+      args.push('click', '--repeat', String(body.amount || 3), btn);
+      await runTool('xdotool', args);
+      return { ok: true };
+    }
+    case 'type':
+      await runTool('xdotool', ['type', '--clearmodifiers', '--delay', String(body.delay ?? 12), '--', String(body.text ?? '')]);
+      return { ok: true };
+    case 'key':
+      await runTool('xdotool', ['key', '--clearmodifiers', String(body.keys)]);
+      return { ok: true };
+    case 'windows':
+      if (hasCommand('wmctrl')) return { ok: true, windows: await runTool('wmctrl', ['-lpG']) };
+      return { ok: true, windows: await runTool('xdotool', ['search', '--onlyvisible', '--name', '.']) };
+    case 'focus':
+      if (hasCommand('wmctrl')) {
+        await runTool('wmctrl', ['-ia', String(body.windowId)]);
+      } else {
+        await runTool('xdotool', ['windowactivate', String(body.windowId)]);
+      }
+      return { ok: true };
+    case 'screen_size':
+      return { ok: true, size: await runTool('xdotool', ['getdisplaygeometry']) };
+    default:
+      throw new Error(`Action gui tidak dikenal: ${action}`);
+  }
+}
+
+// --- 4. X11 SCREENSHOT (maim -> Base64 PNG) ---
+function takeScreenshot(body = {}) {
+  return new Promise((resolve, reject) => {
+    if (!hasCommand('maim')) {
+      return reject(new Error("Tool 'maim' belum terpasang. Jalankan: sudo pacman -S maim"));
+    }
+
+    const args = ['--format=png'];
+    if (body.geometry) args.push('-g', String(body.geometry));
+    if (body.windowId) args.push('-i', String(body.windowId));
+    if (body.hideCursor) args.push('-u');
+
+    const child = spawn('maim', args, { detached: true, env: baseEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+    const entry = { child, aborted: false };
+    activeProcs.add(entry);
+
+    const chunks = [];
+    let errText = '';
+    child.stdout.on('data', (d) => chunks.push(d));
+    child.stderr.on('data', (d) => { errText += d.toString('utf8'); });
+
+    child.on('error', (err) => {
+      activeProcs.delete(entry);
+      reject(err);
+    });
+
+    child.on('close', (code) => {
+      activeProcs.delete(entry);
+      if (entry.aborted) return reject(new Error('Dihentikan pengguna (ABORT)'));
+      if (code !== 0) return reject(new Error(errText.trim() || `maim exit ${code}`));
+      const buf = Buffer.concat(chunks);
+      resolve({ ok: true, mime: 'image/png', bytes: buf.length, base64: buf.toString('base64') });
+    });
+  });
+}
+
+// --- HTTP SERVER ---
+function sendJson(res, status, data, origin) {
+  const headers = {
+    'Content-Type': 'application/json',
+    'Access-Control-Allow-Methods': 'POST, GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Pairing-Code',
+  };
+  if (origin && (origin.startsWith('chrome-extension://') || origin.startsWith('moz-extension://'))) {
+    headers['Access-Control-Allow-Origin'] = origin;
+  }
+  res.writeHead(status, headers);
+  res.end(JSON.stringify(data));
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('error', reject);
+    req.on('data', (chunk) => {
+      raw += chunk;
+      if (raw.length > 10 * 1024 * 1024) reject(new Error('Payload terlalu besar'));
+    });
+    req.on('end', () => {
+      try { resolve(raw ? JSON.parse(raw) : {}); }
+      catch { reject(new Error('JSON tidak valid')); }
+    });
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const origin = req.headers.origin || '';
+  if (req.method === 'OPTIONS') return sendJson(res, 204, {}, origin);
+
+  if (origin && !origin.startsWith('chrome-extension://') && !origin.startsWith('moz-extension://')) {
+    return sendJson(res, 403, { error: 'Origin ditolak' }, origin);
+  }
+
+  if (req.method === 'GET' && req.url === '/health') {
+    return sendJson(res, 200, {
+      status: 'online',
+      version: '2.1.0',
+      platform: 'linux',
+      shell: SHELL_BIN,
+      display: X11_DISPLAY,
+      activeProcs: activeProcs.size,
+      capabilities: {
+        shell: true,
+        fs: true,
+        gui: hasCommand('xdotool'),
+        screenshot: hasCommand('maim'),
+      },
+    }, origin);
+  }
+
+  const token = (req.headers['x-pairing-code'] || '').toString().trim().toUpperCase();
+  if (token !== PAIRING_CODE) {
+    return sendJson(res, 401, { error: 'Pairing code salah' }, origin);
+  }
+
+  try {
+    if (req.method === 'POST' && req.url === '/pair') {
+      return sendJson(res, 200, { paired: true, version: '2.1.0', os: `${os.type()} ${os.release()}` }, origin);
+    }
+
+    if (req.method === 'POST' && req.url === '/abort') {
+      const killed = abortAll();
+      return sendJson(res, 200, { ok: true, aborted: killed }, origin);
+    }
+
+    if (req.method === 'POST' && req.url === '/execute') {
+      const { command, cwd, timeoutMs, background } = await readBody(req);
+      if (!command || typeof command !== 'string') {
+        return sendJson(res, 400, { error: 'Field command wajib diisi' }, origin);
+      }
+      console.log(`[EXEC${background ? ':BG' : ''}] (${cwd || '~'}) $ ${command}`);
+      const result = await runCommand(command, cwd, timeoutMs ?? DEFAULT_TIMEOUT_MS, Boolean(background));
+      return sendJson(res, 200, result, origin);
+    }
+
+    if (req.method === 'POST' && req.url === '/fs') {
+      const body = await readBody(req);
+      console.log(`[FS:${body.action}] ${body.path}`);
+      return sendJson(res, 200, handleFs(body), origin);
+    }
+
+    if (req.method === 'POST' && req.url === '/gui') {
+      const body = await readBody(req);
+      console.log(`[GUI:${body.action}]`, JSON.stringify(body));
+      return sendJson(res, 200, await handleGui(body), origin);
+    }
+
+    if (req.method === 'POST' && req.url === '/screenshot') {
+      const body = await readBody(req);
+      console.log('[SCREENSHOT]');
+      return sendJson(res, 200, await takeScreenshot(body), origin);
+    }
+
+    if (req.method === 'GET' && req.url === '/jobs') {
+      const list = [...jobs.values()].map((j) => {
+        let tail = '';
+        try { tail = fs.readFileSync(j.logFile, 'utf8').slice(-2000); } catch {}
+        return { ...j, tail };
+      });
+      return sendJson(res, 200, { ok: true, jobs: list }, origin);
+    }
+
+    if (req.method === 'POST' && req.url === '/jobs/kill') {
+      const { jobId } = await readBody(req);
+      const job = jobs.get(jobId);
+      if (!job) return sendJson(res, 404, { error: 'Job tidak ditemukan' }, origin);
+      killProcessGroup(job.pid, 'SIGTERM');
+      job.running = false;
+      return sendJson(res, 200, { ok: true, killed: jobId }, origin);
+    }
+
+    return sendJson(res, 404, { error: 'Endpoint tidak ditemukan' }, origin);
+  } catch (err) {
+    return sendJson(res, 400, { ok: false, error: err.message }, origin);
+  }
+});
+
+server.listen(PORT, HOST, () => {
+  const copied = copyToClipboard(PAIRING_CODE);
+  console.log('===============================================');
+  console.log('  Gemini on Duty v2.1 — Guarded Linux Agent');
+  console.log('===============================================');
+  console.log(`Server       : http://${HOST}:${PORT}`);
+  console.log(`Display X11  : ${X11_DISPLAY}`);
+  console.log(`Pairing Code : ${PAIRING_CODE} ${copied ? '(tersalin ke clipboard)' : ''}`);
+});

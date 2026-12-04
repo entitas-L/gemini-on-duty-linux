@@ -1,0 +1,574 @@
+(() => {
+  const STYLE_ID = 'god-v2-style';
+  const HUD_ID = 'god-v2-hud';
+  const MAX_AUTO_STEPS = 12;
+
+  let autoPilot = false;
+  let autoSteps = 0;
+  let busy = false;
+  let abortEpoch = 0;
+  let lastEscAt = 0;
+  const executedHashes = new Set();
+
+  // Aturan rem otomatis untuk Hybrid Auto-Pilot
+  const SHELL_DANGER_RULES = [
+    { re: /\b(sudo|su|doas|pkexec)\b/, label: 'Hak akses root (sudo/su/doas)' },
+    { re: /\brm\s+[^\n]*(-[a-zA-Z]*[rf]|--recursive|--force|--no-preserve-root)|\b(shred|wipefs)\b/, label: 'Hapus paksa file/folder (rm -rf / shred)' },
+    { re: /\b(mkfs(\.\w+)?|fdisk|parted|cfdisk|dd|mount|umount)\b|>\s*\/dev\//, label: 'Operasi disk/partisi/device' },
+    { re: /\b(shutdown|reboot|poweroff|halt|systemctl|killall|pkill)\b/, label: 'Kontrol sistem/service/kill proses' },
+    { re: /\b(pacman|paru|yay)\b/, label: 'Manajemen paket sistem (pacman/AUR)' },
+    { re: /\b(chmod|chown)\s+[^\n]*-R\b/, label: 'Ubah izin/kepemilikan rekursif' },
+    { re: /\|\s*(ba|z|fi)?sh\b/, label: 'Eksekusi skrip via pipe ke shell' },
+  ];
+
+  const SENSITIVE_PATH_RE = /(\.ssh|\.gnupg|\.bashrc|\.zshrc|\.profile|\.config\/(systemd|fish|autostart|gemini-on-duty))/i;
+
+  function getRiskReasons(actions) {
+    const reasons = new Set();
+    for (const step of actions) {
+      if (step.type === 'fs') {
+        const p = String(step.path || '');
+        if (step.action === 'delete') {
+          reasons.add(`Hapus file/folder: ${p}`);
+        }
+        if (['write', 'append', 'patch'].includes(step.action)) {
+          if (p.includes('..')) reasons.add(`Path mengandung '..': ${p}`);
+          if (p.startsWith('/') && !p.startsWith('/home/') && !p.startsWith('/tmp/')) {
+            reasons.add(`Menulis di luar $HOME: ${p}`);
+          }
+          if (SENSITIVE_PATH_RE.test(p)) {
+            reasons.add(`Mengubah file konfigurasi/kredensial sensitif: ${p}`);
+          }
+        }
+      }
+      if (step.type === 'exec') {
+        const cmd = String(step.command || '');
+        for (const rule of SHELL_DANGER_RULES) {
+          if (rule.re.test(cmd)) reasons.add(rule.label);
+        }
+      }
+    }
+    return [...reasons];
+  }
+
+  function hashText(str) {
+    let h = 2166136261;
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 16777619);
+    }
+    return (h >>> 0).toString(16);
+  }
+
+  function injectStyle() {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = `
+      .god-bar {
+        display: flex; align-items: center; gap: 8px; margin: 6px 0 10px;
+        font-family: system-ui, -apple-system, sans-serif; font-size: 12px; flex-wrap: wrap;
+      }
+      .god-btn {
+        padding: 4px 10px; border-radius: 6px; border: 1px solid #3f3f46;
+        background: #18181b; color: #e4e4e7; cursor: pointer; font-size: 12px;
+      }
+      .god-btn:hover { background: #27272a; }
+      .god-btn.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
+      .god-btn.primary:hover { background: #1d4ed8; }
+      .god-btn.warn { background: #b45309; border-color: #d97706; color: #fff; }
+      .god-btn.warn:hover { background: #92400e; }
+      .god-btn.danger { background: #dc2626; border-color: #ef4444; color: #fff; font-weight: 600; }
+      .god-btn.danger:hover { background: #b91c1c; }
+      .god-panel {
+        margin: 6px 0 12px; padding: 10px; border-radius: 8px;
+        border: 1px solid #3f3f46; background: #141417; color: #e4e4e7;
+        font-family: system-ui, -apple-system, sans-serif; font-size: 12px;
+      }
+      .god-guard {
+        margin: 6px 0 12px; padding: 10px 12px; border-radius: 8px;
+        border: 1px solid #d97706; background: rgba(120, 53, 15, 0.28); color: #fde68a;
+        font-family: system-ui, -apple-system, sans-serif; font-size: 12px;
+      }
+      .god-guard ul { margin: 6px 0 10px 18px; padding: 0; }
+      .god-guard li { margin: 2px 0; }
+      .god-textarea {
+        width: 100%; min-height: 54px; padding: 8px; margin: 6px 0 8px;
+        border-radius: 6px; border: 1px solid #3f3f46; background: #09090b;
+        color: #f4f4f5; font-family: ui-monospace, monospace; font-size: 12px;
+        resize: vertical; box-sizing: border-box;
+      }
+      .god-out {
+        margin-top: 8px; padding: 8px; border-radius: 6px; background: #09090b;
+        border: 1px solid #27272a; font-family: ui-monospace, monospace;
+        font-size: 11.5px; white-space: pre-wrap; max-height: 240px; overflow: auto;
+      }
+      .god-meta { color: #a1a1aa; font-size: 11px; }
+      #${HUD_ID} {
+        position: fixed; right: 16px; bottom: 16px; z-index: 99999;
+        display: flex; align-items: center; gap: 6px; padding: 6px 8px;
+        border-radius: 10px; background: rgba(17, 17, 20, 0.94);
+        border: 1px solid #2e2e36; backdrop-filter: blur(8px);
+        font-family: system-ui, -apple-system, sans-serif; font-size: 11.5px; color: #e4e4e7;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+      }
+    `;
+    document.head.appendChild(style);
+  }
+
+  function getEditor() {
+    return (
+      document.querySelector('rich-textarea [contenteditable="true"]') ||
+      document.querySelector('.ql-editor[contenteditable="true"]') ||
+      document.querySelector('div[contenteditable="true"][role="textbox"]')
+    );
+  }
+
+  function insertTextIntoGemini(text) {
+    const editor = getEditor();
+    if (!editor) {
+      navigator.clipboard?.writeText(text);
+      return false;
+    }
+    editor.focus();
+    const ok = document.execCommand('insertText', false, text);
+    if (!ok) {
+      editor.textContent = text;
+      editor.dispatchEvent(new InputEvent('input', { bubbles: true }));
+    }
+    return true;
+  }
+
+  function base64ToFile(base64, filename = 'desktop.png') {
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new File([bytes], filename, { type: 'image/png' });
+  }
+
+  async function attachScreenshotToGemini(base64) {
+    const editor = getEditor();
+    if (!editor || !base64) return false;
+    const file = base64ToFile(base64, `screen-${Date.now()}.png`);
+    const dt = new DataTransfer();
+    dt.items.add(file);
+
+    editor.focus();
+    const pasteEvent = new ClipboardEvent('paste', {
+      clipboardData: dt,
+      bubbles: true,
+      cancelable: true,
+    });
+    editor.dispatchEvent(pasteEvent);
+    return true;
+  }
+
+  function isGeminiGenerating() {
+    return Boolean(
+      document.querySelector('button[aria-label*="Stop" i]') ||
+      document.querySelector('button[aria-label*="Berhenti" i]') ||
+      document.querySelector('mat-icon[fonticon="stop"]')
+    );
+  }
+
+  function clickSendButton() {
+    const candidates = [
+      document.querySelector('button[aria-label*="Send" i]'),
+      document.querySelector('button[aria-label*="Kirim" i]'),
+      document.querySelector('button.send-button'),
+    ].filter(Boolean);
+
+    for (const btn of candidates) {
+      if (!btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
+        btn.click();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function parseGodPayload(text) {
+    const trimmed = text.trim();
+    if (!trimmed.startsWith('{')) return null;
+    try {
+      const obj = JSON.parse(trimmed);
+      if (obj && obj.god === true && Array.isArray(obj.actions) && obj.actions.length > 0) {
+        return obj;
+      }
+    } catch {}
+    return null;
+  }
+
+  function isInsideUserMessage(el) {
+    return Boolean(el.closest('user-query, .user-query, [data-message-author-role="user"]'));
+  }
+
+  function refreshHud(note = '') {
+    document.getElementById(HUD_ID)?._refresh?.(note);
+  }
+
+  function triggerAbort(source = 'STOP') {
+    abortEpoch += 1;
+    busy = false;
+    autoPilot = false;
+    autoSteps = 0;
+    refreshHud(`🛑 ${source}...`);
+    chrome.runtime.sendMessage({ type: 'ABORT' }, (res) => {
+      const n = res?.data?.aborted ?? 0;
+      refreshHud(n > 0 ? `🛑 Killed (${n})` : '🛑 Dihentikan');
+      setTimeout(() => refreshHud(''), 2500);
+    });
+  }
+
+  function createHud() {
+    if (document.getElementById(HUD_ID)) return;
+    const hud = document.createElement('div');
+    hud.id = HUD_ID;
+
+    const shotBtn = document.createElement('button');
+    shotBtn.type = 'button';
+    shotBtn.className = 'god-btn';
+    shotBtn.textContent = '📸 Screen';
+
+    const modeBtn = document.createElement('button');
+    modeBtn.type = 'button';
+    modeBtn.className = 'god-btn';
+
+    const stopBtn = document.createElement('button');
+    stopBtn.type = 'button';
+    stopBtn.className = 'god-btn danger';
+    stopBtn.title = 'Kill Switch: hentikan proses & matikan Auto-Pilot (atau tekan Esc 2x)';
+    stopBtn.textContent = '🛑 STOP';
+
+    const noteEl = document.createElement('span');
+    noteEl.className = 'god-meta';
+    noteEl.style.display = 'none';
+
+    const updateHud = (note = '') => {
+      modeBtn.textContent = autoPilot
+        ? `⚡ Hybrid (${autoSteps}/${MAX_AUTO_STEPS})`
+        : 'Manual';
+      modeBtn.className = autoPilot ? 'god-btn primary' : 'god-btn';
+      stopBtn.style.opacity = busy || autoPilot ? '1' : '0.65';
+      if (note) {
+        noteEl.textContent = note;
+        noteEl.style.display = 'inline';
+      } else {
+        noteEl.style.display = 'none';
+      }
+    };
+
+    shotBtn.addEventListener('click', () => {
+      shotBtn.disabled = true;
+      shotBtn.textContent = '📸 ...';
+      chrome.runtime.sendMessage({ type: 'SCREENSHOT' }, async (res) => {
+        shotBtn.disabled = false;
+        shotBtn.textContent = '📸 Screen';
+        if (res?.ok && res.data?.base64) {
+          await attachScreenshotToGemini(res.data.base64);
+        } else {
+          alert(`Screenshot gagal: ${res?.error || 'Server offline'}`);
+        }
+      });
+    });
+
+    modeBtn.addEventListener('click', () => {
+      autoPilot = !autoPilot;
+      autoSteps = 0;
+      chrome.runtime.sendMessage({ type: 'SET_AUTOPILOT', enabled: autoPilot });
+      updateHud();
+    });
+
+    stopBtn.addEventListener('click', () => triggerAbort('STOP'));
+
+    hud.append(shotBtn, modeBtn, stopBtn, noteEl);
+    document.body.appendChild(hud);
+
+    chrome.storage.onChanged.addListener((changes) => {
+      if (changes.autoPilot) {
+        autoPilot = Boolean(changes.autoPilot.newValue);
+        if (!autoPilot) autoSteps = 0;
+        updateHud();
+      }
+    });
+
+    chrome.runtime.sendMessage({ type: 'GET_STATE' }, (res) => {
+      if (res?.ok) autoPilot = Boolean(res.data.autoPilot);
+      updateHud();
+    });
+
+    hud._refresh = updateHud;
+  }
+
+  // Kill Switch cepat via keyboard: tekan Esc 2x dalam 500ms
+  window.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const now = Date.now();
+    if (now - lastEscAt < 500 && (busy || autoPilot)) {
+      lastEscAt = 0;
+      triggerAbort('ESC×2');
+    } else {
+      lastEscAt = now;
+    }
+  }, true);
+
+  function executeGodBlock(payload, onDone, autoSend = false) {
+    if (busy) return;
+    const myEpoch = abortEpoch;
+    busy = true;
+    refreshHud('Menjalankan...');
+
+    chrome.runtime.sendMessage({ type: 'RUN_ACTIONS', actions: payload.actions }, async (res) => {
+      if (myEpoch !== abortEpoch) return;
+      busy = false;
+      refreshHud('');
+
+      if (!res?.ok) {
+        onDone?.({ ok: false, aborted: Boolean(res?.aborted), error: res?.error || 'Tidak ada respons' });
+        return;
+      }
+
+      const { results, screenshotBase64 } = res.data;
+      const summary = `[GOD_RESULT]\n\`\`\`json\n${JSON.stringify(results, null, 2)}\n\`\`\``;
+      onDone?.({ ok: true, results, screenshotBase64, summary });
+
+      if (autoSend) {
+        if (screenshotBase64) {
+          await attachScreenshotToGemini(screenshotBase64);
+          await new Promise((r) => setTimeout(r, 900));
+        }
+        if (myEpoch !== abortEpoch) return;
+        insertTextIntoGemini(summary);
+        await new Promise((r) => setTimeout(r, 400));
+        if (myEpoch !== abortEpoch) return;
+        clickSendButton();
+      }
+    });
+  }
+
+function attachToCodeBlock(pre) {
+    if (isInsideUserMessage(pre)) return;
+
+    const codeEl = pre.querySelector('code') || pre;
+    const rawText = codeEl.innerText.trim();
+    if (!rawText) return;
+    if (rawText.startsWith('[GOD_RESULT]') || rawText.startsWith('=== TES KONEKSI')) return;
+
+    const godPayload = parseGodPayload(rawText);
+
+    if (pre.dataset.godAttached === 'agent') return;
+    if (pre.dataset.godAttached === 'bash') {
+      if (!godPayload) return;
+      const nextEl = pre.nextElementSibling;
+      if (nextEl?.classList.contains('god-bar')) nextEl.remove();
+    }
+
+    pre.dataset.godAttached = godPayload ? 'agent' : 'bash';
+    const bar = document.createElement('div');
+    bar.className = 'god-bar';
+
+    if (godPayload) {
+      const hash = hashText(rawText);
+      const riskReasons = getRiskReasons(godPayload.actions);
+
+      const runAgentBtn = document.createElement('button');
+      runAgentBtn.type = 'button';
+      runAgentBtn.className = riskReasons.length ? 'god-btn warn' : 'god-btn primary';
+      runAgentBtn.textContent = riskReasons.length
+        ? `⚠️ Review & Run (${godPayload.actions.length} aksi)`
+        : `⚡ Run Agent (${godPayload.actions.length} aksi)`;
+
+      const statusSpan = document.createElement('span');
+      statusSpan.className = 'god-meta';
+      bar.append(runAgentBtn, statusSpan);
+      pre.insertAdjacentElement('afterend', bar);
+
+      let guardBox = null;
+
+      const triggerRun = (autoSend) => {
+        executedHashes.add(hash);
+        if (guardBox) { guardBox.remove(); guardBox = null; }
+        runAgentBtn.disabled = true;
+        runAgentBtn.textContent = 'Menjalankan...';
+        statusSpan.textContent = '';
+
+        executeGodBlock(
+          godPayload,
+          async (out) => {
+            runAgentBtn.disabled = false;
+            runAgentBtn.textContent = riskReasons.length
+              ? `⚠️ Review & Run (${godPayload.actions.length} aksi)`
+              : `⚡ Run Agent (${godPayload.actions.length} aksi)`;
+
+            if (!out.ok) {
+              statusSpan.textContent = out.aborted ? '🛑 Dihentikan' : `Error: ${out.error}`;
+              return;
+            }
+            statusSpan.textContent = 'Selesai';
+            if (!autoSend) {
+              if (out.screenshotBase64) await attachScreenshotToGemini(out.screenshotBase64);
+              insertTextIntoGemini(out.summary);
+            }
+          },
+          autoSend
+        );
+      };
+
+      runAgentBtn.addEventListener('click', () => triggerRun(false));
+
+      if (autoPilot && !executedHashes.has(hash) && !isGeminiGenerating() && autoSteps < MAX_AUTO_STEPS) {
+        if (riskReasons.length > 0) {
+          // Rem otomatis Hybrid: jeda & minta konfirmasi eksplisit
+          executedHashes.add(hash);
+          guardBox = document.createElement('div');
+          guardBox.className = 'god-guard';
+          guardBox.innerHTML = `<strong>⚠️ Hybrid Auto-Pilot dijeda — butuh izin manual:</strong>`;
+          const ul = document.createElement('ul');
+          for (const r of riskReasons) {
+            const li = document.createElement('li');
+            li.textContent = r;
+            ul.appendChild(li);
+          }
+          const btnRow = document.createElement('div');
+          btnRow.style.display = 'flex';
+          btnRow.style.gap = '8px';
+
+          const allowOnceBtn = document.createElement('button');
+          allowOnceBtn.type = 'button';
+          allowOnceBtn.className = 'god-btn warn';
+          allowOnceBtn.textContent = 'Allow Sekali & Lanjut';
+          allowOnceBtn.addEventListener('click', () => {
+            autoSteps += 1;
+            refreshHud();
+            triggerRun(true);
+          });
+
+          const skipBtn = document.createElement('button');
+          skipBtn.type = 'button';
+          skipBtn.className = 'god-btn';
+          skipBtn.textContent = 'Tolak (Skip)';
+          skipBtn.addEventListener('click', () => {
+            guardBox.remove();
+            guardBox = null;
+            statusSpan.textContent = 'Ditolak pengguna';
+          });
+
+          btnRow.append(allowOnceBtn, skipBtn);
+          guardBox.append(ul, btnRow);
+          bar.insertAdjacentElement('afterend', guardBox);
+        } else {
+          autoSteps += 1;
+          refreshHud();
+          triggerRun(true);
+        }
+      }
+      return;
+    }
+
+    // Fallback: tombol manual untuk blok kode biasa
+    const runTrigger = document.createElement('button');
+    runTrigger.type = 'button';
+    runTrigger.className = 'god-btn';
+    runTrigger.textContent = '▶ Run on Linux';
+    bar.appendChild(runTrigger);
+
+    let panel = null;
+    runTrigger.addEventListener('click', () => {
+      if (panel) { panel.remove(); panel = null; return; }
+
+      const rawCmd = (pre.querySelector('code') || pre).innerText.trim();
+      panel = document.createElement('div');
+      panel.className = 'god-panel';
+
+      const meta = document.createElement('div');
+      meta.className = 'god-meta';
+      meta.textContent = 'Tinjau atau edit perintah sebelum dieksekusi:';
+
+      const textarea = document.createElement('textarea');
+      textarea.className = 'god-textarea';
+      textarea.value = rawCmd;
+
+      const actions = document.createElement('div');
+      actions.style.display = 'flex';
+      actions.style.gap = '8px';
+
+      const allowBtn = document.createElement('button');
+      allowBtn.type = 'button';
+      allowBtn.className = 'god-btn primary';
+      allowBtn.textContent = 'Allow & Run';
+
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'god-btn';
+      cancelBtn.textContent = 'Tutup';
+
+      const resultBox = document.createElement('div');
+      actions.append(allowBtn, cancelBtn);
+      panel.append(meta, textarea, actions, resultBox);
+      bar.insertAdjacentElement('afterend', panel);
+
+      cancelBtn.addEventListener('click', () => { panel.remove(); panel = null; });
+
+      allowBtn.addEventListener('click', () => {
+        const command = textarea.value.trim();
+        if (!command) return;
+        allowBtn.disabled = true;
+        allowBtn.textContent = 'Menjalankan...';
+        resultBox.innerHTML = '';
+
+        chrome.runtime.sendMessage({ type: 'EXECUTE', command }, (res) => {
+          allowBtn.disabled = false;
+          allowBtn.textContent = 'Allow & Run';
+          if (!res?.ok) {
+            const errPre = document.createElement('pre');
+            errPre.className = 'god-out';
+            errPre.style.color = '#f87171';
+            errPre.textContent = `Error: ${res?.error || 'Tidak ada respons'}`;
+            resultBox.appendChild(errPre);
+            return;
+          }
+          const { exitCode, stdout, stderr, timedOut, truncated } = res.data;
+          const combined = [
+            stdout ? stdout.trimEnd() : '',
+            stderr ? `[stderr]\n${stderr.trimEnd()}` : '',
+          ].filter(Boolean).join('\n\n') || '(tidak ada output)';
+
+          const statusText = `exit=${exitCode}${timedOut ? ' (TIMEOUT)' : ''}${truncated ? ' (truncated)' : ''}`;
+          const outPre = document.createElement('pre');
+          outPre.className = 'god-out';
+          outPre.textContent = `[${statusText}]\n${combined}`;
+
+          const sendBtn = document.createElement('button');
+          sendBtn.type = 'button';
+          sendBtn.className = 'god-btn';
+          sendBtn.style.marginTop = '8px';
+          sendBtn.textContent = 'Kirim Output ke Gemini';
+          sendBtn.addEventListener('click', () => {
+            const formatted = `Output perintah \`${command.split('\n')[0]}\` (${statusText}):\n\`\`\`text\n${combined}\n\`\`\``;
+            const pasted = insertTextIntoGemini(formatted);
+            sendBtn.textContent = pasted ? 'Ditempel ke chat' : 'Disalin ke clipboard';
+          });
+          resultBox.append(outPre, sendBtn);
+        });
+      });
+    });
+
+    pre.insertAdjacentElement('afterend', bar);
+  }
+
+  function scan() {
+    if (isGeminiGenerating()) return;
+    document.querySelectorAll('pre').forEach(attachToCodeBlock);
+  }
+
+  injectStyle();
+  createHud();
+  scan();
+
+  let timer = null;
+  const observer = new MutationObserver(() => {
+    clearTimeout(timer);
+    timer = setTimeout(scan, 1000);
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+})();

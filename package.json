@@ -1,0 +1,11 @@
+{
+  "name": "gemini-on-duty-linux",
+  "version": "2.1.0",
+  "description": "Zero-dependency Linux (X11) local companion and browser extension bridge for Gemini Web",
+  "type": "module",
+  "scripts": {
+    "start": "node companion/server.js",
+    "rotate-token": "node companion/server.js --rotate-token"
+  },
+  "license": "MIT"
+}
