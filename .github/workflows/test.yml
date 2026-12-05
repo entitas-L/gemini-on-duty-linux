@@ -1,0 +1,27 @@
+name: CI Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test-ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Check JS & Bash syntax
+        run: |
+          node --check companion/server.js
+          node --check extension/background.js
+          node --check extension/content.js
+          node --check extension/popup.js
+          bash -n start.sh
+          bash -n panic.sh
+          bash -n scripts/install-systemd.sh
+      - name: Run smoke test suite
+        run: npm test

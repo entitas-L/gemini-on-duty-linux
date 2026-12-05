@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "start": "node companion/server.js",
-    "rotate-token": "node companion/server.js --rotate-token"
+    "rotate-token": "node companion/server.js --rotate-token",
+    "test": "node --test tests/server.test.js"
   },
   "license": "MIT"
 }
