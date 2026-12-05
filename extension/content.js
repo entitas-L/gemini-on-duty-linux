@@ -8,7 +8,25 @@
   let busy = false;
   let abortEpoch = 0;
   let lastEscAt = 0;
-  const executedHashes = new Set();
+  const EXEC_STORAGE_KEY = 'god_executed_hashes_v2';
+  const executedHashes = new Set(
+    (() => {
+      try {
+        const raw = sessionStorage.getItem(EXEC_STORAGE_KEY);
+        return raw ? JSON.parse(raw) : [];
+      } catch {
+        return [];
+      }
+    })()
+  );
+
+  function markExecuted(hash) {
+    markExecuted(hash);
+    try {
+      const arr = [...executedHashes].slice(-200);
+      sessionStorage.setItem(EXEC_STORAGE_KEY, JSON.stringify(arr));
+    } catch {}
+  }
 
   // Aturan rem otomatis untuk Hybrid Auto-Pilot
   const SHELL_DANGER_RULES = [
@@ -276,6 +294,12 @@
     return Boolean(el.closest('user-query, .user-query, [data-message-author-role="user"]'));
   }
 
+  function isInLatestModelResponse(el) {
+    const responses = document.querySelectorAll('model-response, [data-message-author-role="model"]');
+    if (responses.length === 0) return true;
+    return responses[responses.length - 1].contains(el);
+  }
+
   function refreshHud(note = '') {
     document.getElementById(HUD_ID)?._refresh?.(note);
   }
@@ -468,7 +492,7 @@ function attachToCodeBlock(pre) {
       let guardBox = null;
 
       const triggerRun = (autoSend) => {
-        executedHashes.add(hash);
+        markExecuted(hash);
         if (guardBox) { guardBox.remove(); guardBox = null; }
         runAgentBtn.disabled = true;
         runAgentBtn.textContent = 'Menjalankan...';
@@ -498,10 +522,10 @@ function attachToCodeBlock(pre) {
 
       runAgentBtn.addEventListener('click', () => triggerRun(autoPilot));
 
-      if (autoPilot && !executedHashes.has(hash) && !isGeminiGenerating() && autoSteps < MAX_AUTO_STEPS) {
+      if (autoPilot && !executedHashes.has(hash) && isInLatestModelResponse(pre) && !isGeminiGenerating() && autoSteps < MAX_AUTO_STEPS) {
         if (riskReasons.length > 0) {
           // Rem otomatis Hybrid: jeda & minta konfirmasi eksplisit
-          executedHashes.add(hash);
+          markExecuted(hash);
           guardBox = document.createElement('div');
           guardBox.className = 'god-guard';
           guardBox.innerHTML = `<strong>⚠️ Hybrid Auto-Pilot dijeda — butuh izin manual:</strong>`;
