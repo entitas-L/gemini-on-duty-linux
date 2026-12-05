@@ -119,6 +119,9 @@ async function runSingleAction(action, cfg, signal) {
       : { backupId: action.backupId };
     return { type, ...(await callCompanion('/fs/undo', 'POST', payload, null, signal)) };
   }
+  if (type === 'jobs_clear') {
+    return { type, ...(await callCompanion('/jobs/clear', 'POST', {}, null, signal)) };
+  }
   throw new Error(`Tipe aksi tidak dikenal: ${type}`);
 }
 
@@ -197,6 +200,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           ? { backupIds: msg.backupIds }
           : { backupId: msg.backupId };
         return sendResponse({ ok: true, data: await callCompanion('/fs/undo', 'POST', payload) });
+      }
+
+      if (msg.type === 'GET_LIVE_EXEC') {
+        return sendResponse({ ok: true, data: await callCompanion('/exec/live', 'GET') });
+      }
+
+      if (msg.type === 'GET_JOBS') {
+        return sendResponse({ ok: true, data: await callCompanion('/jobs', 'GET') });
+      }
+
+      if (msg.type === 'KILL_JOB') {
+        return sendResponse({ ok: true, data: await callCompanion('/jobs/kill', 'POST', { jobId: msg.jobId }) });
+      }
+
+      if (msg.type === 'CLEAR_JOBS') {
+        return sendResponse({ ok: true, data: await callCompanion('/jobs/clear', 'POST', {}) });
       }
 
       if (msg.type === 'RUN_ACTIONS') {

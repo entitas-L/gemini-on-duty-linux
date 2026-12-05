@@ -283,6 +283,38 @@
       .god-diff-line.add { background: rgba(34, 197, 94, 0.15); color: #86efac; }
       .god-diff-line.cmd { color: #fde68a; }
       .god-diff-line.meta { color: #71717a; font-style: italic; }
+      #${HUD_ID} .god-meta {
+        max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        font-family: ui-monospace, monospace; font-size: 11px;
+      }
+      .god-jobs-popover {
+        position: fixed; right: 16px; bottom: 60px; z-index: 99999;
+        width: 340px; max-height: 320px; display: none; flex-direction: column;
+        border-radius: 10px; background: rgba(17, 17, 20, 0.96);
+        border: 1px solid #2e2e36; backdrop-filter: blur(8px);
+        font-family: system-ui, -apple-system, sans-serif; font-size: 11.5px; color: #e4e4e7;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); overflow: hidden;
+      }
+      .god-jobs-popover.open { display: flex; }
+      .god-jobs-head-btns { display: flex; gap: 4px; align-items: center; }
+      .god-job-card {
+        padding: 6px 8px; border-radius: 6px; background: #18181b; border: 1px solid #27272a;
+        display: flex; flex-direction: column; gap: 4px;
+      }
+      .god-job-card.running { border-left: 3px solid #3b82f6; }
+      .god-job-card.live { border-left: 3px solid #22c55e; }
+      .god-job-card.done { border-left: 3px solid #52525b; }
+      .god-job-cmd {
+        font-family: ui-monospace, monospace; font-size: 11px; color: #f4f4f5;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      .god-job-tail {
+        margin: 0; padding: 5px 6px; border-radius: 4px; background: #09090b;
+        border: 1px solid #27272a; color: #a1a1aa; font-family: ui-monospace, monospace;
+        font-size: 10.5px; white-space: pre-wrap; word-break: break-word;
+        max-height: 84px; overflow-y: auto;
+      }
+      .god-btn.jobs-active { border-color: #2563eb; color: #93c5fd; }
     `;
     document.head.appendChild(style);
   }
@@ -531,6 +563,7 @@
   function triggerAbort(source = 'STOP') {
     abortEpoch += 1;
     busy = false;
+    stopLiveExecPolling();
     autoPilot = false;
     autoSteps = 0;
     if (activeAbortCallback) {
@@ -747,12 +780,191 @@
     renderHistory();
     hud._renderHistory = renderHistory;
 
-    histBtn.addEventListener('click', () => {
+    const jobsBtn = document.createElement('button');
+    jobsBtn.type = 'button';
+    jobsBtn.className = 'god-btn';
+    jobsBtn.textContent = '⚙️';
+    jobsBtn.title = 'Live Exec & Background Jobs';
+
+    const jobsPopover = document.createElement('div');
+    jobsPopover.className = 'god-jobs-popover';
+    const jobsHead = document.createElement('div');
+    jobsHead.className = 'god-history-head';
+    const jobsTitle = document.createElement('span');
+    jobsTitle.textContent = '⚙️ Live Exec & Jobs';
+    const jobsHeadBtns = document.createElement('div');
+    jobsHeadBtns.className = 'god-jobs-head-btns';
+    const jobsRefreshBtn = document.createElement('button');
+    jobsRefreshBtn.type = 'button';
+    jobsRefreshBtn.className = 'god-btn';
+    jobsRefreshBtn.style.padding = '2px 7px';
+    jobsRefreshBtn.style.fontSize = '10.5px';
+    jobsRefreshBtn.textContent = '↻';
+    jobsRefreshBtn.title = 'Refresh daftar jobs';
+    const jobsClearBtn = document.createElement('button');
+    jobsClearBtn.type = 'button';
+    jobsClearBtn.className = 'god-btn';
+    jobsClearBtn.style.padding = '2px 7px';
+    jobsClearBtn.style.fontSize = '10.5px';
+    jobsClearBtn.textContent = 'Clear';
+    jobsClearBtn.title = 'Bersihkan background jobs yang sudah selesai';
+    jobsHeadBtns.append(jobsRefreshBtn, jobsClearBtn);
+    jobsHead.append(jobsTitle, jobsHeadBtns);
+    const jobsList = document.createElement('div');
+    jobsList.className = 'god-history-list';
+    jobsPopover.append(jobsHead, jobsList);
+    document.body.appendChild(jobsPopover);
+
+    let jobsPollTimer = null;
+
+    const setJobsBadge = (runningCount) => {
+      const n = Number(runningCount) || 0;
+      jobsBtn.textContent = n > 0 ? `⚙️ ${n}` : '⚙️';
+      jobsBtn.classList.toggle('jobs-active', n > 0);
+    };
+    hud._setJobsBadge = setJobsBadge;
+
+    const refreshJobsBadge = () => {
+      safeSendMessage({ type: 'GET_LIVE_EXEC' }, (res) => {
+        if (res?.ok) setJobsBadge(res.data?.runningJobs || 0);
+      });
+    };
+    hud._refreshJobsBadge = refreshJobsBadge;
+
+    const renderJobsPanel = () => {
+      safeSendMessage({ type: 'GET_LIVE_EXEC' }, (liveRes) => {
+        safeSendMessage({ type: 'GET_JOBS' }, (jobsRes) => {
+          jobsList.innerHTML = '';
+          const execs = liveRes?.ok ? (liveRes.data?.execs || []) : [];
+          const jobsArr = jobsRes?.ok ? (jobsRes.data?.jobs || []) : [];
+          const runningCount = jobsArr.filter((j) => j.running).length;
+          setJobsBadge(runningCount);
+
+          if (!liveRes?.ok && !jobsRes?.ok) {
+            const errEl = document.createElement('div');
+            errEl.className = 'god-meta';
+            errEl.style.padding = '8px 4px';
+            errEl.textContent = liveRes?.error || jobsRes?.error || 'Companion server tidak merespons.';
+            jobsList.appendChild(errEl);
+            return;
+          }
+
+          if (execs.length === 0 && jobsArr.length === 0) {
+            const empty = document.createElement('div');
+            empty.className = 'god-meta';
+            empty.style.padding = '8px 4px';
+            empty.textContent = 'Tidak ada proses exec atau background job.';
+            jobsList.appendChild(empty);
+            return;
+          }
+
+          for (const ex of execs) {
+            const card = document.createElement('div');
+            card.className = 'god-job-card live';
+            const top = document.createElement('div');
+            top.className = 'god-history-row';
+            const cmd = document.createElement('span');
+            cmd.className = 'god-job-cmd';
+            cmd.textContent = `▶ ${ex.command}`;
+            cmd.title = ex.command;
+            const badge = document.createElement('span');
+            badge.className = 'god-history-time';
+            badge.style.color = '#4ade80';
+            badge.textContent = `LIVE · PID ${ex.pid}`;
+            top.append(cmd, badge);
+            card.appendChild(top);
+            if (ex.tail) {
+              const pre = document.createElement('pre');
+              pre.className = 'god-job-tail';
+              pre.textContent = ex.tail.slice(-600);
+              card.appendChild(pre);
+              pre.scrollTop = pre.scrollHeight;
+            }
+            jobsList.appendChild(card);
+          }
+
+          for (const job of [...jobsArr].reverse()) {
+            const card = document.createElement('div');
+            card.className = `god-job-card ${job.running ? 'running' : 'done'}`;
+            const top = document.createElement('div');
+            top.className = 'god-history-row';
+            const cmd = document.createElement('span');
+            cmd.className = 'god-job-cmd';
+            cmd.textContent = `${job.running ? '🟢' : '⚪'} [${job.jobId}] ${job.command}`;
+            cmd.title = `${job.command} (${job.cwd})`;
+            const meta = document.createElement('span');
+            meta.className = 'god-history-time';
+            meta.textContent = job.running ? `PID ${job.pid}` : `exit=${job.exitCode ?? '?'}`;
+            top.append(cmd, meta);
+            card.appendChild(top);
+
+            if (job.tail) {
+              const pre = document.createElement('pre');
+              pre.className = 'god-job-tail';
+              pre.textContent = job.tail.slice(-600);
+              card.appendChild(pre);
+              pre.scrollTop = pre.scrollHeight;
+            }
+
+            if (job.running) {
+              const foot = document.createElement('div');
+              foot.className = 'god-history-actions';
+              const killBtn = document.createElement('button');
+              killBtn.type = 'button';
+              killBtn.className = 'god-history-undo';
+              killBtn.style.color = '#fca5a5';
+              killBtn.textContent = '🛑 Kill';
+              killBtn.addEventListener('click', () => {
+                killBtn.disabled = true;
+                killBtn.textContent = 'Stopping...';
+                safeSendMessage({ type: 'KILL_JOB', jobId: job.jobId }, () => renderJobsPanel());
+              });
+              foot.appendChild(killBtn);
+              card.appendChild(foot);
+            }
+            jobsList.appendChild(card);
+          }
+        });
+      });
+    };
+
+    const closeJobsPopover = () => {
+      jobsPopover.classList.remove('open');
+      if (jobsPollTimer) {
+        clearInterval(jobsPollTimer);
+        jobsPollTimer = null;
+      }
+    };
+
+    const positionPopover = (pop) => {
       const rect = hud.getBoundingClientRect();
-      histPopover.style.right = `${Math.max(12, window.innerWidth - rect.right)}px`;
-      histPopover.style.bottom = `${Math.max(12, window.innerHeight - rect.top + 8)}px`;
+      pop.style.right = `${Math.max(12, window.innerWidth - rect.right)}px`;
+      pop.style.bottom = `${Math.max(12, window.innerHeight - rect.top + 8)}px`;
+    };
+
+    histBtn.addEventListener('click', () => {
+      closeJobsPopover();
+      positionPopover(histPopover);
       histPopover.classList.toggle('open');
       renderHistory();
+    });
+
+    jobsBtn.addEventListener('click', () => {
+      histPopover.classList.remove('open');
+      if (jobsPopover.classList.contains('open')) {
+        closeJobsPopover();
+        return;
+      }
+      positionPopover(jobsPopover);
+      jobsPopover.classList.add('open');
+      renderJobsPanel();
+      jobsPollTimer = setInterval(renderJobsPanel, 2000);
+    });
+
+    jobsRefreshBtn.addEventListener('click', () => renderJobsPanel());
+
+    jobsClearBtn.addEventListener('click', () => {
+      safeSendMessage({ type: 'CLEAR_JOBS' }, () => renderJobsPanel());
     });
 
     histClear.addEventListener('click', () => {
@@ -763,11 +975,12 @@
 
     minimizeBtn.addEventListener('click', () => {
       histPopover.classList.remove('open');
+      closeJobsPopover();
       hud.classList.add('minimized');
       localStorage.setItem('god_hud_minimized', 'true');
     });
 
-    fullContent.append(dragHandle, shotBtn, modeBtn, histBtn, stopBtn, noteEl, minimizeBtn);
+    fullContent.append(dragHandle, shotBtn, modeBtn, histBtn, jobsBtn, stopBtn, noteEl, minimizeBtn);
 
     // Collapsed/Minimized View
     const collapsedContent = document.createElement('div');
@@ -875,6 +1088,7 @@
         if (Number.isFinite(n)) maxAutoSteps = Math.min(50, Math.max(1, Math.round(n)));
         customBlockMatchers = parseCustomPatterns(res.data.guardBlockPatterns);
         customAllowMatchers = parseCustomPatterns(res.data.guardAllowPatterns);
+        if (res.data.paired) refreshJobsBadge();
       }
       updateHud();
     });
@@ -894,10 +1108,42 @@
     }
   }, true);
 
+  let currentStepPrefix = '';
+  let livePollTimer = null;
+
+  function stopLiveExecPolling() {
+    if (livePollTimer) {
+      clearInterval(livePollTimer);
+      livePollTimer = null;
+    }
+    currentStepPrefix = '';
+  }
+
+  function startLiveExecPolling(initialPrefix = 'Menjalankan...') {
+    stopLiveExecPolling();
+    currentStepPrefix = initialPrefix;
+    let inFlight = false;
+    livePollTimer = setInterval(() => {
+      if (inFlight || !isContextValid()) return;
+      inFlight = true;
+      safeSendMessage({ type: 'GET_LIVE_EXEC' }, (res) => {
+        inFlight = false;
+        if (!livePollTimer || !res?.ok) return;
+        const execs = res.data?.execs || [];
+        document.getElementById(HUD_ID)?._setJobsBadge?.(res.data?.runningJobs || 0);
+        if (execs.length > 0 && execs[0].lastLine) {
+          const prefix = currentStepPrefix || 'exec';
+          refreshHud(`${prefix} · ${execs[0].lastLine}`);
+        }
+      });
+    }, 450);
+  }
+
   chrome.runtime.onMessage.addListener((msg) => {
     if (msg?.type === 'PROGRESS' && busy) {
       const label = msg.subAction ? `${msg.actionType} ${msg.subAction}` : msg.actionType;
-      refreshHud(`⚡ ${msg.index}/${msg.total}: ${label}`);
+      currentStepPrefix = `⚡ ${msg.index}/${msg.total}: ${label}`;
+      refreshHud(currentStepPrefix);
     }
   });
 
@@ -906,6 +1152,8 @@
     const myEpoch = abortEpoch;
     busy = true;
     refreshHud('Menjalankan...');
+    const hasForegroundExec = payload.actions.some((a) => a.type === 'exec' && !a.background);
+    if (hasForegroundExec) startLiveExecPolling('Menjalankan...');
 
     const histLabel = summarizeActions(payload.actions);
     let settled = false;
@@ -913,6 +1161,8 @@
       if (settled) return;
       settled = true;
       activeAbortCallback = null;
+      stopLiveExecPolling();
+      document.getElementById(HUD_ID)?._refreshJobsBadge?.();
       const backupIds = Array.isArray(out.results)
         ? out.results.map((r) => r?.backupId).filter(Boolean)
         : [];
@@ -1271,7 +1521,10 @@ function attachToCodeBlock(pre) {
         allowBtn.textContent = 'Menjalankan...';
         resultBox.innerHTML = '';
 
+        startLiveExecPolling('▶ exec');
         safeSendMessage({ type: 'EXECUTE', command }, (res) => {
+          stopLiveExecPolling();
+          refreshHud('');
           allowBtn.disabled = false;
           allowBtn.textContent = 'Allow & Run';
           if (!res?.ok) {
