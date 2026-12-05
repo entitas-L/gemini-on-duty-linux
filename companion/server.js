@@ -227,7 +227,7 @@ function handleFs(body) {
     const oldText = String(body.oldText ?? '');
     const newText = String(body.newText ?? '');
     if (!oldText || !current.includes(oldText)) throw new Error('oldText tidak ditemukan di file target');
-    const updated = body.replaceAll ? current.replaceAll(oldText, newText) : current.replace(oldText, newText);
+    const updated = body.replaceAll ? current.replaceAll(oldText, () => newText) : current.replace(oldText, () => newText);
     fs.writeFileSync(target, updated, 'utf8');
     return { ok: true, path: target };
   }
