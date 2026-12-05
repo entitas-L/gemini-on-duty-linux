@@ -72,7 +72,9 @@
       .god-btn {
         padding: 4px 10px; border-radius: 6px; border: 1px solid #3f3f46;
         background: #18181b; color: #e4e4e7; cursor: pointer; font-size: 12px;
+        transition: background 0.12s ease, opacity 0.12s ease, transform 0.08s ease;
       }
+      .god-btn:active { transform: scale(0.97); }
       .god-btn:hover { background: #27272a; }
       .god-btn.primary { background: #2563eb; border-color: #2563eb; color: #fff; }
       .god-btn.primary:hover { background: #1d4ed8; }
@@ -139,17 +141,18 @@
     return true;
   }
 
-  function base64ToFile(base64, filename = 'desktop.png') {
+  function base64ToFile(base64, filename = 'desktop.jpg', mime = 'image/jpeg') {
     const bin = atob(base64);
     const bytes = new Uint8Array(bin.length);
     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return new File([bytes], filename, { type: 'image/png' });
+    return new File([bytes], filename, { type: mime });
   }
 
-  async function attachScreenshotToGemini(base64) {
+  async function attachScreenshotToGemini(base64, mime = 'image/jpeg') {
     const editor = getEditor();
     if (!editor || !base64) return false;
-    const file = base64ToFile(base64, `screen-${Date.now()}.png`);
+    const ext = mime === 'image/png' ? 'png' : 'jpg';
+    const file = base64ToFile(base64, `screen-${Date.now()}.${ext}`, mime);
     const dt = new DataTransfer();
     dt.items.add(file);
 
@@ -163,6 +166,27 @@
     return true;
   }
 
+  function countAttachments() {
+    const area = getEditor()?.closest('input-area-v2, .input-area, form') || document;
+    return area.querySelectorAll('img[src^="blob:"], img[src^="data:"], .file-preview, [data-test-id*="image-preview"], [aria-label*="Remove file" i], [aria-label*="Hapus file" i]').length;
+  }
+
+  function waitForCondition(predicate, timeoutMs = 1000, intervalMs = 50) {
+    return new Promise((resolve) => {
+      if (predicate()) return resolve(true);
+      const start = Date.now();
+      const id = setInterval(() => {
+        if (predicate()) {
+          clearInterval(id);
+          resolve(true);
+        } else if (Date.now() - start >= timeoutMs) {
+          clearInterval(id);
+          resolve(false);
+        }
+      }, intervalMs);
+    });
+  }
+
   function isGeminiGenerating() {
     return Boolean(
       document.querySelector('button[aria-label*="Stop" i]') ||
@@ -171,19 +195,68 @@
     );
   }
 
-  function clickSendButton() {
-    const candidates = [
-      document.querySelector('button[aria-label*="Send" i]'),
-      document.querySelector('button[aria-label*="Kirim" i]'),
-      document.querySelector('button.send-button'),
-    ].filter(Boolean);
+  function findEnabledSendButton() {
+    const root = getEditor()?.closest('input-area-v2, .input-area, form') || document;
+    const selectors = [
+      'button.send-button',
+      'button[aria-label*="Kirim pesan" i]',
+      'button[aria-label*="Send message" i]',
+      'button[aria-label*="Kirim" i]',
+      'button[aria-label*="Send" i]',
+      'button:has(mat-icon[fonticon="send"])',
+      'button:has(mat-icon[data-mat-icon-name="send"])',
+    ];
+    for (const sel of selectors) {
+      let btn = null;
+      try { btn = root.querySelector(sel) || document.querySelector(sel); } catch {}
+      if (
+        btn &&
+        btn.offsetParent !== null &&
+        !btn.disabled &&
+        btn.getAttribute('aria-disabled') !== 'true'
+      ) {
+        return btn;
+      }
+    }
+    return null;
+  }
 
-    for (const btn of candidates) {
-      if (!btn.disabled && btn.getAttribute('aria-disabled') !== 'true') {
-        btn.click();
+  function clickSendButton() {
+    const btn = findEnabledSendButton();
+    if (!btn) return false;
+    btn.click();
+    return true;
+  }
+
+  async function submitGeminiPrompt(myEpoch) {
+    refreshHud('📤 Mengirim...');
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (myEpoch !== abortEpoch) return false;
+      await waitForCondition(() => Boolean(findEnabledSendButton()), 600, 50);
+      if (myEpoch !== abortEpoch) return false;
+
+      const clicked = clickSendButton();
+      if (!clicked) {
+        const editor = getEditor();
+        if (editor) {
+          editor.focus();
+          editor.dispatchEvent(new KeyboardEvent('keydown', {
+            key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true,
+          }));
+        }
+      }
+
+      const sent = await waitForCondition(() => {
+        const ed = getEditor();
+        return isGeminiGenerating() || !ed || ed.innerText.trim().length === 0;
+      }, 450, 50);
+
+      if (sent) {
+        refreshHud('');
         return true;
       }
     }
+    refreshHud('');
     return false;
   }
 
@@ -265,7 +338,7 @@
         shotBtn.disabled = false;
         shotBtn.textContent = '📸 Screen';
         if (res?.ok && res.data?.base64) {
-          await attachScreenshotToGemini(res.data.base64);
+          await attachScreenshotToGemini(res.data.base64, res.data.mime);
         } else {
           alert(`Screenshot gagal: ${res?.error || 'Server offline'}`);
         }
@@ -312,6 +385,13 @@
     }
   }, true);
 
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg?.type === 'PROGRESS' && busy) {
+      const label = msg.subAction ? `${msg.actionType} ${msg.subAction}` : msg.actionType;
+      refreshHud(`⚡ ${msg.index}/${msg.total}: ${label}`);
+    }
+  });
+
   function executeGodBlock(payload, onDone, autoSend = false) {
     if (busy) return;
     const myEpoch = abortEpoch;
@@ -328,20 +408,22 @@
         return;
       }
 
-      const { results, screenshotBase64 } = res.data;
+      const { results, screenshotBase64, screenshotMime } = res.data;
       const summary = `[GOD_RESULT]\n\`\`\`json\n${JSON.stringify(results, null, 2)}\n\`\`\``;
-      onDone?.({ ok: true, results, screenshotBase64, summary });
+      onDone?.({ ok: true, results, screenshotBase64, screenshotMime, summary });
 
       if (autoSend) {
         if (screenshotBase64) {
-          await attachScreenshotToGemini(screenshotBase64);
-          await new Promise((r) => setTimeout(r, 900));
+          const before = countAttachments();
+          await attachScreenshotToGemini(screenshotBase64, screenshotMime);
+          await waitForCondition(() => countAttachments() > before, 1200, 60);
+          await new Promise((r) => setTimeout(r, 150));
         }
         if (myEpoch !== abortEpoch) return;
         insertTextIntoGemini(summary);
-        await new Promise((r) => setTimeout(r, 400));
+        await new Promise((r) => setTimeout(r, 150));
         if (myEpoch !== abortEpoch) return;
-        clickSendButton();
+        await submitGeminiPrompt(myEpoch);
       }
     });
   }
@@ -406,7 +488,7 @@ function attachToCodeBlock(pre) {
             }
             statusSpan.textContent = 'Selesai';
             if (!autoSend) {
-              if (out.screenshotBase64) await attachScreenshotToGemini(out.screenshotBase64);
+              if (out.screenshotBase64) await attachScreenshotToGemini(out.screenshotBase64, out.screenshotMime);
               insertTextIntoGemini(out.summary);
             }
           },
@@ -414,7 +496,7 @@ function attachToCodeBlock(pre) {
         );
       };
 
-      runAgentBtn.addEventListener('click', () => triggerRun(false));
+      runAgentBtn.addEventListener('click', () => triggerRun(autoPilot));
 
       if (autoPilot && !executedHashes.has(hash) && !isGeminiGenerating() && autoSteps < MAX_AUTO_STEPS) {
         if (riskReasons.length > 0) {
@@ -568,7 +650,7 @@ function attachToCodeBlock(pre) {
   let timer = null;
   const observer = new MutationObserver(() => {
     clearTimeout(timer);
-    timer = setTimeout(scan, 1000);
+    timer = setTimeout(scan, 250);
   });
   observer.observe(document.body, { childList: true, subtree: true });
 })();

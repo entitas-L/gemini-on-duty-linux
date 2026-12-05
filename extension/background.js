@@ -86,7 +86,7 @@ async function runSingleAction(action, cfg, signal) {
   throw new Error(`Tipe aksi tidak dikenal: ${type}`);
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
       const cfg = await getConfig();
@@ -151,21 +151,34 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         const list = Array.isArray(msg.actions) ? msg.actions : [msg.actions];
         const results = [];
         let lastScreenshot = null;
+        let lastScreenshotMime = 'image/jpeg';
+        const tabId = sender?.tab?.id;
 
         try {
-          for (const step of list) {
+          for (let i = 0; i < list.length; i++) {
+            const step = list[i];
             if (controller.signal.aborted || myRun !== runSeq) {
               return sendResponse({ ok: false, aborted: true, error: 'Dihentikan pengguna (STOP)', data: { results } });
+            }
+            if (tabId != null) {
+              chrome.tabs.sendMessage(tabId, {
+                type: 'PROGRESS',
+                index: i + 1,
+                total: list.length,
+                actionType: step.type,
+                subAction: step.action || '',
+              }).catch(() => {});
             }
             const res = await runSingleAction(step, cfg, controller.signal);
             if (step.type === 'screenshot' && res.base64) {
               lastScreenshot = res.base64;
-              results.push({ type: 'screenshot', ok: true, bytes: res.bytes, attached: true });
+              lastScreenshotMime = res.mime || 'image/jpeg';
+              results.push({ type: 'screenshot', ok: true, mime: lastScreenshotMime, bytes: res.bytes, attached: true });
             } else {
               results.push(res);
             }
           }
-          return sendResponse({ ok: true, data: { results, screenshotBase64: lastScreenshot } });
+          return sendResponse({ ok: true, data: { results, screenshotBase64: lastScreenshot, screenshotMime: lastScreenshotMime } });
         } catch (err) {
           if (err.name === 'AbortError' || controller.signal.aborted) {
             return sendResponse({ ok: false, aborted: true, error: 'Dihentikan pengguna (STOP)', data: { results } });

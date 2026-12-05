@@ -333,14 +333,20 @@ async function handleGui(body) {
   }
 }
 
-// --- 4. X11 SCREENSHOT (maim -> Base64 PNG) ---
+// --- 4. X11 SCREENSHOT (maim -> Base64 JPEG default, opsional PNG) ---
 function takeScreenshot(body = {}) {
   return new Promise((resolve, reject) => {
     if (!hasCommand('maim')) {
       return reject(new Error("Tool 'maim' belum terpasang. Jalankan: sudo pacman -S maim"));
     }
 
-    const args = ['--format=png'];
+    const fmt = body.format === 'png' ? 'png' : 'jpg';
+    const mime = fmt === 'png' ? 'image/png' : 'image/jpeg';
+    const args = [`--format=${fmt}`];
+    if (fmt === 'jpg') {
+      const q = Math.min(10, Math.max(1, Number(body.quality) || 7));
+      args.push(`--quality=${q}`);
+    }
     if (body.geometry) args.push('-g', String(body.geometry));
     if (body.windowId) args.push('-i', String(body.windowId));
     if (body.hideCursor) args.push('-u');
@@ -364,7 +370,7 @@ function takeScreenshot(body = {}) {
       if (entry.aborted) return reject(new Error('Dihentikan pengguna (ABORT)'));
       if (code !== 0) return reject(new Error(errText.trim() || `maim exit ${code}`));
       const buf = Buffer.concat(chunks);
-      resolve({ ok: true, mime: 'image/png', bytes: buf.length, base64: buf.toString('base64') });
+      resolve({ ok: true, mime, bytes: buf.length, base64: buf.toString('base64') });
     });
   });
 }
@@ -409,7 +415,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && req.url === '/health') {
     return sendJson(res, 200, {
       status: 'online',
-      version: '2.1.0',
+      version: '2.2.0',
       platform: 'linux',
       shell: SHELL_BIN,
       display: X11_DISPLAY,
@@ -430,7 +436,7 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (req.method === 'POST' && req.url === '/pair') {
-      return sendJson(res, 200, { paired: true, version: '2.1.0', os: `${os.type()} ${os.release()}` }, origin);
+      return sendJson(res, 200, { paired: true, version: '2.2.0', os: `${os.type()} ${os.release()}` }, origin);
     }
 
     if (req.method === 'POST' && req.url === '/abort') {
@@ -493,7 +499,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, HOST, () => {
   const copied = copyToClipboard(PAIRING_CODE);
   console.log('===============================================');
-  console.log('  Gemini on Duty v2.1 — Guarded Linux Agent');
+  console.log('  Gemini on Duty v2.2 — Guarded Linux Agent');
   console.log('===============================================');
   console.log(`Server       : http://${HOST}:${PORT}`);
   console.log(`Display X11  : ${X11_DISPLAY}`);
