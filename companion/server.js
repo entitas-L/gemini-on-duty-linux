@@ -69,6 +69,90 @@ function copyToClipboard(text) {
   return true;
 }
 
+function readFromClipboard(timeoutMs = 5_000) {
+  return new Promise((resolve, reject) => {
+    let cmd = null;
+    let args = [];
+    if (IS_WAYLAND && hasCommand('wl-paste')) {
+      cmd = 'wl-paste';
+      args = ['--no-newline'];
+    } else if (hasCommand('xclip')) {
+      cmd = 'xclip';
+      args = ['-o', '-selection', 'clipboard'];
+    } else if (hasCommand('xsel')) {
+      cmd = 'xsel';
+      args = ['--clipboard', '--output'];
+    }
+    if (!cmd) {
+      return reject(new Error(IS_WAYLAND
+        ? "Tool 'wl-paste' belum terpasang. Jalankan: sudo pacman -S wl-clipboard"
+        : "Tool 'xclip' belum terpasang. Jalankan: sudo pacman -S xclip"));
+    }
+
+    const child = spawn(cmd, args, {
+      detached: true,
+      env: baseEnv(),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const entry = { child, aborted: false };
+    activeProcs.add(entry);
+
+    let stdout = '';
+    let stderr = '';
+    let truncated = false;
+    child.stdout.on('data', (d) => {
+      if (Buffer.byteLength(stdout) >= MAX_OUTPUT_BYTES) {
+        truncated = true;
+        return;
+      }
+      stdout += d.toString('utf8');
+    });
+    child.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
+
+    const timer = setTimeout(() => killProcessGroup(child.pid, 'SIGKILL'), timeoutMs);
+    const cleanup = () => {
+      activeProcs.delete(entry);
+      clearTimeout(timer);
+    };
+
+    child.on('error', (err) => {
+      cleanup();
+      reject(err);
+    });
+
+    child.on('close', (code) => {
+      cleanup();
+      if (entry.aborted) return reject(new Error('Dihentikan pengguna (ABORT)'));
+      if (code !== 0) {
+        const errMsg = stderr.trim();
+        if (/target .* not available|nothing is copied|no selection/i.test(errMsg)) {
+          return resolve({ text: '', truncated: false });
+        }
+        return reject(new Error(errMsg || `${cmd} exit ${code}`));
+      }
+      resolve({ text: stdout, truncated });
+    });
+  });
+}
+
+async function handleClipboard(body = {}) {
+  const action = body.action || 'read';
+  if (action === 'read') {
+    const { text, truncated } = await readFromClipboard();
+    return { ok: true, action: 'read', text, bytes: Buffer.byteLength(text), truncated };
+  }
+  if (action === 'write') {
+    const text = String(body.text ?? '');
+    if (!copyToClipboard(text)) {
+      throw new Error(IS_WAYLAND
+        ? "Tool 'wl-copy' belum terpasang. Jalankan: sudo pacman -S wl-clipboard"
+        : "Tool 'xclip' belum terpasang. Jalankan: sudo pacman -S xclip");
+    }
+    return { ok: true, action: 'write', bytes: Buffer.byteLength(text) };
+  }
+  throw new Error(`Action clipboard tidak dikenal: ${action}`);
+}
+
 function killProcessGroup(pid, signal = 'SIGKILL') {
   if (!pid) return false;
   try {
@@ -618,6 +702,12 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       console.log('[SCREENSHOT]');
       return sendJson(res, 200, await takeScreenshot(body), origin);
+    }
+
+    if (req.method === 'POST' && req.url === '/clipboard') {
+      const body = await readBody(req);
+      console.log(`[CLIPBOARD:${body.action || 'read'}]`);
+      return sendJson(res, 200, await handleClipboard(body), origin);
     }
 
     if (req.method === 'GET' && req.url === '/jobs') {

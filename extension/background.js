@@ -77,6 +77,9 @@ async function runSingleAction(action, cfg, signal) {
   if (type === 'screenshot') {
     return { type, ...(await callCompanion('/screenshot', 'POST', action, null, signal)) };
   }
+  if (type === 'clipboard') {
+    return { type, action: action.action || 'read', ...(await callCompanion('/clipboard', 'POST', action, null, signal)) };
+  }
   if (type === 'jobs') {
     return { type, ...(await callCompanion('/jobs', 'GET', null, null, signal)) };
   }
