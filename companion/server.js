@@ -289,7 +289,10 @@ function runCommand(command, cwd = os.homedir(), timeoutMs = DEFAULT_TIMEOUT_MS,
 // --- 2. FILE SYSTEM API ---
 function handleFs(body) {
   const { action } = body;
-  const target = expandPath(body.path);
+  if (!body.path || typeof body.path !== 'string' || !body.path.trim()) {
+    throw new Error('Field path wajib diisi');
+  }
+  const target = expandPath(body.path.trim());
 
   if (action === 'read') {
     const content = fs.readFileSync(target, 'utf8');
@@ -330,6 +333,9 @@ function handleFs(body) {
   }
 
   if (action === 'delete') {
+    if (target === '/' || target === os.homedir()) {
+      throw new Error('Menghapus root (/) atau $HOME diblokir demi keamanan');
+    }
     fs.rmSync(target, { recursive: Boolean(body.recursive), force: true });
     return { ok: true, deleted: target };
   }
@@ -592,18 +598,30 @@ function takeScreenshot(body = {}) {
 
     const chunks = [];
     let errText = '';
+    let timedOut = false;
     child.stdout.on('data', (d) => chunks.push(d));
     child.stderr.on('data', (d) => { errText += d.toString('utf8'); });
 
-    child.on('error', (err) => {
+    const timer = setTimeout(() => {
+      timedOut = true;
+      killProcessGroup(child.pid, 'SIGKILL');
+    }, 15_000);
+
+    const cleanup = () => {
       activeProcs.delete(entry);
+      clearTimeout(timer);
+    };
+
+    child.on('error', (err) => {
+      cleanup();
       reject(err);
     });
 
     child.on('close', (code) => {
-      activeProcs.delete(entry);
+      cleanup();
       if (entry.aborted) return reject(new Error('Dihentikan pengguna (ABORT)'));
-      if (code !== 0) return reject(new Error(errText.trim() || `maim exit ${code}`));
+      if (timedOut) return reject(new Error(`${bin} timeout setelah 15 detik`));
+      if (code !== 0) return reject(new Error(errText.trim() || `${bin} exit ${code}`));
       const buf = Buffer.concat(chunks);
       resolve({ ok: true, mime, bytes: buf.length, base64: buf.toString('base64') });
     });
@@ -627,12 +645,24 @@ function sendJson(res, status, data, origin) {
 function readBody(req) {
   return new Promise((resolve, reject) => {
     let raw = '';
-    req.on('error', reject);
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    };
+    req.on('error', fail);
     req.on('data', (chunk) => {
+      if (settled) return;
       raw += chunk;
-      if (raw.length > 10 * 1024 * 1024) reject(new Error('Payload terlalu besar'));
+      if (raw.length > 10 * 1024 * 1024) {
+        fail(new Error('Payload terlalu besar'));
+        req.destroy();
+      }
     });
     req.on('end', () => {
+      if (settled) return;
+      settled = true;
       try { resolve(raw ? JSON.parse(raw) : {}); }
       catch { reject(new Error('JSON tidak valid')); }
     });
