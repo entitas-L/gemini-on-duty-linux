@@ -4,17 +4,33 @@ let runSeq = 0;
 let activeController = null;
 
 async function getConfig() {
-  const { serverUrl, pairingCode, defaultCwd, autoPilot } = await chrome.storage.local.get([
+  const {
+    serverUrl,
+    pairingCode,
+    defaultCwd,
+    autoPilot,
+    maxAutoSteps,
+    screenshotFormat,
+    screenshotQuality,
+  } = await chrome.storage.local.get([
     'serverUrl',
     'pairingCode',
     'defaultCwd',
     'autoPilot',
+    'maxAutoSteps',
+    'screenshotFormat',
+    'screenshotQuality',
   ]);
+  const stepsNum = Number(maxAutoSteps);
+  const qualNum = Number(screenshotQuality);
   return {
     serverUrl: (serverUrl || DEFAULT_URL).replace(/\/+$/, ''),
     pairingCode: (pairingCode || '').trim().toUpperCase(),
     defaultCwd: (defaultCwd || '').trim(),
     autoPilot: Boolean(autoPilot),
+    maxAutoSteps: Number.isFinite(stepsNum) ? Math.min(50, Math.max(1, Math.round(stepsNum))) : 12,
+    screenshotFormat: screenshotFormat === 'png' ? 'png' : 'jpg',
+    screenshotQuality: Number.isFinite(qualNum) ? Math.min(10, Math.max(1, Math.round(qualNum))) : 7,
   };
 }
 
@@ -75,7 +91,12 @@ async function runSingleAction(action, cfg, signal) {
     return { type, action: action.action, ...(await callCompanion('/gui', 'POST', action, null, signal)) };
   }
   if (type === 'screenshot') {
-    return { type, ...(await callCompanion('/screenshot', 'POST', action, null, signal)) };
+    const payload = {
+      format: cfg.screenshotFormat,
+      quality: cfg.screenshotQuality,
+      ...action,
+    };
+    return { type, ...(await callCompanion('/screenshot', 'POST', payload, null, signal)) };
   }
   if (type === 'clipboard') {
     return { type, action: action.action || 'read', ...(await callCompanion('/clipboard', 'POST', action, null, signal)) };
@@ -109,7 +130,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       if (msg.type === 'GET_STATE') {
-        return sendResponse({ ok: true, data: { autoPilot: cfg.autoPilot, paired: Boolean(cfg.pairingCode) } });
+        return sendResponse({
+          ok: true,
+          data: {
+            autoPilot: cfg.autoPilot,
+            paired: Boolean(cfg.pairingCode),
+            maxAutoSteps: cfg.maxAutoSteps,
+          },
+        });
       }
 
       if (msg.type === 'SET_AUTOPILOT') {
@@ -142,7 +170,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
 
       if (msg.type === 'SCREENSHOT') {
-        return sendResponse({ ok: true, data: await callCompanion('/screenshot', 'POST', msg.options || {}) });
+        const payload = {
+          format: cfg.screenshotFormat,
+          quality: cfg.screenshotQuality,
+          ...(msg.options || {}),
+        };
+        return sendResponse({ ok: true, data: await callCompanion('/screenshot', 'POST', payload) });
       }
 
       if (msg.type === 'RUN_ACTIONS') {

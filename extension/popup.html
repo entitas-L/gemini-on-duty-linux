@@ -17,12 +17,18 @@
     .cap { font-size: 10.5px; padding: 2px 7px; border-radius: 5px; background: #1c1c21; border: 1px solid #27272a; color: #71717a; }
     .cap.on { border-color: #2563eb; color: #93c5fd; }
     label { display: block; font-size: 11px; color: #a1a1aa; margin: 8px 0 4px; }
-    input[type="text"] {
+    input[type="text"], input[type="number"], select {
       width: 100%; padding: 8px 10px; border-radius: 6px;
       border: 1px solid #27272a; background: #18181b; color: #fff;
       font-family: ui-monospace, monospace; font-size: 12px;
     }
-    input[type="text"]:focus { outline: none; border-color: #3b82f6; }
+    input[type="text"]:focus, input[type="number"]:focus, select:focus { outline: none; border-color: #3b82f6; }
+    input[type="number"]:disabled { opacity: 0.45; cursor: not-allowed; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .section-title {
+      margin-top: 12px; padding-top: 10px; border-top: 1px solid #27272a;
+      font-size: 11px; font-weight: 600; color: #71717a; text-transform: uppercase; letter-spacing: 0.04em;
+    }
     .toggle-row {
       display: flex; align-items: center; justify-content: space-between;
       margin-top: 12px; padding: 8px 10px; border-radius: 6px;
@@ -59,6 +65,25 @@
   <div class="toggle-row">
     <span>Auto-Pilot (blok JSON)</span>
     <input id="autoPilot" type="checkbox" />
+  </div>
+
+  <div class="section-title">Pengaturan Agen &amp; Vision</div>
+
+  <label for="maxSteps">Max Auto Steps (1–50)</label>
+  <input id="maxSteps" type="number" min="1" max="50" value="12" />
+
+  <div class="grid-2">
+    <div>
+      <label for="shotFormat">Format Screenshot</label>
+      <select id="shotFormat">
+        <option value="jpg">JPG (ringan)</option>
+        <option value="png">PNG (tajam)</option>
+      </select>
+    </div>
+    <div>
+      <label for="shotQuality">Kualitas JPEG (1–10)</label>
+      <input id="shotQuality" type="number" min="1" max="10" value="7" />
+    </div>
   </div>
 
   <button id="pairBtn">Pair &amp; Simpan</button>

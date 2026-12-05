@@ -1,7 +1,7 @@
 (() => {
   const STYLE_ID = 'god-v2-style';
   const HUD_ID = 'god-v2-hud';
-  const MAX_AUTO_STEPS = 12;
+  let maxAutoSteps = 12;
 
   let autoPilot = false;
   let autoSteps = 0;
@@ -541,11 +541,11 @@
 
     const updateHud = (note = '') => {
       const activeStatus = autoPilot
-        ? `⚡ (${autoSteps}/${MAX_AUTO_STEPS})`
+        ? `⚡ (${autoSteps}/${maxAutoSteps})`
         : 'Manual';
       collapsedText.textContent = activeStatus;
       modeBtn.textContent = autoPilot
-        ? `⚡ Hybrid (${autoSteps}/${MAX_AUTO_STEPS})`
+        ? `⚡ Hybrid (${autoSteps}/${maxAutoSteps})`
         : 'Manual';
       modeBtn.className = autoPilot ? 'god-btn primary' : 'god-btn';
       stopBtn.style.opacity = busy || autoPilot ? '1' : '0.65';
@@ -581,15 +581,26 @@
     stopBtn.addEventListener('click', () => triggerAbort('STOP'));
 
     chrome.storage.onChanged.addListener((changes) => {
+      let dirty = false;
       if (changes.autoPilot) {
         autoPilot = Boolean(changes.autoPilot.newValue);
         if (!autoPilot) autoSteps = 0;
-        updateHud();
+        dirty = true;
       }
+      if (changes.maxAutoSteps) {
+        const n = Number(changes.maxAutoSteps.newValue);
+        maxAutoSteps = Number.isFinite(n) ? Math.min(50, Math.max(1, Math.round(n))) : 12;
+        dirty = true;
+      }
+      if (dirty) updateHud();
     });
 
     safeSendMessage({ type: 'GET_STATE' }, (res) => {
-      if (res?.ok) autoPilot = Boolean(res.data.autoPilot);
+      if (res?.ok) {
+        autoPilot = Boolean(res.data.autoPilot);
+        const n = Number(res.data.maxAutoSteps);
+        if (Number.isFinite(n)) maxAutoSteps = Math.min(50, Math.max(1, Math.round(n)));
+      }
       updateHud();
     });
 
@@ -721,7 +732,7 @@ function attachToCodeBlock(pre) {
 
       runAgentBtn.addEventListener('click', () => triggerRun(autoPilot));
 
-      if (autoPilot && !executedHashes.has(hash) && isInLatestModelResponse(pre) && !isGeminiGenerating() && autoSteps < MAX_AUTO_STEPS) {
+      if (autoPilot && !executedHashes.has(hash) && isInLatestModelResponse(pre) && !isGeminiGenerating() && autoSteps < maxAutoSteps) {
         if (riskReasons.length > 0) {
           // Rem otomatis Hybrid: jeda & minta konfirmasi eksplisit
           markExecuted(hash);
