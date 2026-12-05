@@ -236,6 +236,36 @@
       .god-history-item.ok { border-left: 3px solid #22c55e; }
       .god-history-item.err { border-left: 3px solid #ef4444; }
       .god-history-item.abort { border-left: 3px solid #f59e0b; }
+      .god-diff-wrap {
+        margin: 8px 0 10px; display: flex; flex-direction: column; gap: 6px;
+        max-height: 280px; overflow-y: auto;
+      }
+      .god-diff-card {
+        border-radius: 6px; border: 1px solid #2e2e36; background: #0c0c0f;
+        overflow: hidden; font-family: ui-monospace, monospace; font-size: 11px;
+      }
+      .god-diff-head {
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        padding: 4px 8px; background: #18181b; border-bottom: 1px solid #27272a; color: #e4e4e7;
+      }
+      .god-diff-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .god-diff-badge {
+        font-size: 9.5px; font-weight: 700; padding: 1px 6px; border-radius: 4px;
+        text-transform: uppercase; flex-shrink: 0;
+      }
+      .god-diff-badge.patch { background: #1e3a8a; color: #93c5fd; }
+      .god-diff-badge.write { background: #14532d; color: #86efac; }
+      .god-diff-badge.delete { background: #7f1d1d; color: #fca5a5; }
+      .god-diff-badge.exec { background: #3f3f46; color: #e4e4e7; }
+      .god-diff-body {
+        margin: 0; padding: 6px 8px; white-space: pre-wrap; word-break: break-word;
+        line-height: 1.4; max-height: 160px; overflow-y: auto;
+      }
+      .god-diff-line { display: block; padding: 0 4px; border-radius: 2px; }
+      .god-diff-line.del { background: rgba(239, 68, 68, 0.16); color: #fca5a5; }
+      .god-diff-line.add { background: rgba(34, 197, 94, 0.15); color: #86efac; }
+      .god-diff-line.cmd { color: #fde68a; }
+      .god-diff-line.meta { color: #71717a; font-style: italic; }
     `;
     document.head.appendChild(style);
   }
@@ -871,6 +901,83 @@
     });
   }
 
+  function appendDiffLines(container, text, prefix, cls, maxLines = 18, maxChars = 1200) {
+    const raw = String(text ?? '');
+    const clipped = raw.length > maxChars ? raw.slice(0, maxChars) : raw;
+    const lines = clipped.split('\n');
+    const shown = lines.slice(0, maxLines);
+    for (const line of shown) {
+      const span = document.createElement('span');
+      span.className = `god-diff-line ${cls}`;
+      span.textContent = `${prefix}${line}`;
+      container.appendChild(span);
+    }
+    if (lines.length > maxLines || raw.length > maxChars) {
+      const more = document.createElement('span');
+      more.className = 'god-diff-line meta';
+      const extraLines = Math.max(0, raw.split('\n').length - shown.length);
+      more.textContent = extraLines > 0
+        ? `... (+${extraLines} baris lainnya disembunyikan)`
+        : '... (konten dipotong untuk pratinjau)';
+      container.appendChild(more);
+    }
+  }
+
+  function buildActionPreview(actions, { includeExec = true } = {}) {
+    const cards = [];
+    for (const step of actions) {
+      if (step.type === 'fs' && ['patch', 'write', 'append', 'delete'].includes(step.action)) {
+        const card = document.createElement('div');
+        card.className = 'god-diff-card';
+        const head = document.createElement('div');
+        head.className = 'god-diff-head';
+        const pathEl = document.createElement('span');
+        pathEl.className = 'god-diff-path';
+        pathEl.textContent = String(step.path || '(tanpa path)');
+        const badge = document.createElement('span');
+        badge.className = `god-diff-badge ${step.action === 'delete' ? 'delete' : step.action === 'patch' ? 'patch' : 'write'}`;
+        badge.textContent = step.action === 'patch' && step.replaceAll ? 'PATCH ALL' : step.action;
+        head.append(pathEl, badge);
+
+        const body = document.createElement('pre');
+        body.className = 'god-diff-body';
+        if (step.action === 'patch') {
+          appendDiffLines(body, step.oldText, '- ', 'del', 14, 900);
+          appendDiffLines(body, step.newText, '+ ', 'add', 14, 900);
+        } else if (step.action === 'write' || step.action === 'append') {
+          appendDiffLines(body, step.content, '+ ', 'add', 20, 1400);
+        } else if (step.action === 'delete') {
+          appendDiffLines(body, `Menghapus target: ${step.path || '(kosong)'}`, '- ', 'del', 4, 300);
+        }
+        card.append(head, body);
+        cards.push(card);
+      } else if (includeExec && step.type === 'exec') {
+        const card = document.createElement('div');
+        card.className = 'god-diff-card';
+        const head = document.createElement('div');
+        head.className = 'god-diff-head';
+        const cwdEl = document.createElement('span');
+        cwdEl.className = 'god-diff-path';
+        cwdEl.textContent = step.cwd ? `cwd: ${step.cwd}` : 'cwd: $HOME (default)';
+        const badge = document.createElement('span');
+        badge.className = 'god-diff-badge exec';
+        badge.textContent = step.background ? 'EXEC BG' : 'EXEC';
+        head.append(cwdEl, badge);
+
+        const body = document.createElement('pre');
+        body.className = 'god-diff-body';
+        appendDiffLines(body, step.command, '$ ', 'cmd', 12, 800);
+        card.append(head, body);
+        cards.push(card);
+      }
+    }
+    if (cards.length === 0) return null;
+    const wrap = document.createElement('div');
+    wrap.className = 'god-diff-wrap';
+    wrap.append(...cards);
+    return wrap;
+  }
+
 function attachToCodeBlock(pre) {
     if (isInsideUserMessage(pre)) return;
 
@@ -903,9 +1010,41 @@ function attachToCodeBlock(pre) {
         ? `⚠️ Review & Run (${godPayload.actions.length} aksi)`
         : `⚡ Run Agent (${godPayload.actions.length} aksi)`;
 
+      const hasFileChanges = godPayload.actions.some(
+        (a) => a.type === 'fs' && ['patch', 'write', 'append', 'delete'].includes(a.action)
+      );
+      let previewPanel = null;
+      let previewBtn = null;
+      if (hasFileChanges) {
+        previewBtn = document.createElement('button');
+        previewBtn.type = 'button';
+        previewBtn.className = 'god-btn';
+        previewBtn.textContent = '👁️ Diff';
+        previewBtn.title = 'Tampilkan pratinjau perubahan file';
+        previewBtn.addEventListener('click', () => {
+          if (previewPanel) {
+            previewPanel.remove();
+            previewPanel = null;
+            previewBtn.textContent = '👁️ Diff';
+            return;
+          }
+          const diffEl = buildActionPreview(godPayload.actions, { includeExec: false });
+          if (!diffEl) return;
+          previewPanel = document.createElement('div');
+          previewPanel.className = 'god-panel';
+          const head = document.createElement('div');
+          head.className = 'god-meta';
+          head.textContent = 'Pratinjau perubahan file sebelum dieksekusi:';
+          previewPanel.append(head, diffEl);
+          bar.insertAdjacentElement('afterend', previewPanel);
+          previewBtn.textContent = '🙈 Tutup Diff';
+        });
+      }
+
       const statusSpan = document.createElement('span');
       statusSpan.className = 'god-meta';
-      bar.append(runAgentBtn, statusSpan);
+      if (previewBtn) bar.append(runAgentBtn, previewBtn, statusSpan);
+      else bar.append(runAgentBtn, statusSpan);
       pre.insertAdjacentElement('afterend', bar);
 
       let guardBox = null;
@@ -980,7 +1119,9 @@ function attachToCodeBlock(pre) {
           });
 
           btnRow.append(allowOnceBtn, skipBtn);
-          guardBox.append(ul, btnRow);
+          const guardPreview = buildActionPreview(godPayload.actions, { includeExec: true });
+          if (guardPreview) guardBox.append(ul, guardPreview, btnRow);
+          else guardBox.append(ul, btnRow);
           bar.insertAdjacentElement('afterend', guardBox);
           setGuardTitle(true);
         } else {
