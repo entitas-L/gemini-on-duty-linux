@@ -304,13 +304,72 @@
     document.getElementById(HUD_ID)?._refresh?.(note);
   }
 
+  let contextInvalidated = false;
+  let domObserver = null;
+
+  function isContextValid() {
+    try {
+      return !contextInvalidated && Boolean(chrome?.runtime?.id);
+    } catch {
+      return false;
+    }
+  }
+
+  function handleContextInvalidated() {
+    if (contextInvalidated) return;
+    contextInvalidated = true;
+    busy = false;
+    autoPilot = false;
+    autoSteps = 0;
+    try { domObserver?.disconnect(); } catch {}
+    const hud = document.getElementById(HUD_ID);
+    if (hud) {
+      hud.innerHTML = '';
+      const reloadBtn = document.createElement('button');
+      reloadBtn.type = 'button';
+      reloadBtn.className = 'god-btn danger';
+      reloadBtn.textContent = '🔄 Reload tab (ekstensi diperbarui)';
+      reloadBtn.addEventListener('click', () => location.reload());
+      hud.appendChild(reloadBtn);
+    }
+  }
+
+  function safeSendMessage(payload, callback) {
+    if (!isContextValid()) {
+      handleContextInvalidated();
+      callback?.({ ok: false, error: 'Ekstensi di-reload — silakan refresh tab.' });
+      return false;
+    }
+    try {
+      chrome.runtime.sendMessage(payload, (res) => {
+        let lastErr = null;
+        try { lastErr = chrome.runtime?.lastError; } catch {}
+        if (lastErr && /Extension context invalidated/i.test(lastErr.message || '')) {
+          handleContextInvalidated();
+          callback?.({ ok: false, error: 'Ekstensi di-reload — silakan refresh tab.' });
+          return;
+        }
+        callback?.(res);
+      });
+      return true;
+    } catch (err) {
+      if (!isContextValid() || /Extension context invalidated/i.test(String(err?.message || err))) {
+        handleContextInvalidated();
+        callback?.({ ok: false, error: 'Ekstensi di-reload — silakan refresh tab.' });
+      } else {
+        callback?.({ ok: false, error: err?.message || 'Gagal menghubungi ekstensi' });
+      }
+      return false;
+    }
+  }
+
   function triggerAbort(source = 'STOP') {
     abortEpoch += 1;
     busy = false;
     autoPilot = false;
     autoSteps = 0;
     refreshHud(`🛑 ${source}...`);
-    chrome.runtime.sendMessage({ type: 'ABORT' }, (res) => {
+    safeSendMessage({ type: 'ABORT' }, (res) => {
       const n = res?.data?.aborted ?? 0;
       refreshHud(n > 0 ? `🛑 Killed (${n})` : '🛑 Dihentikan');
       setTimeout(() => refreshHud(''), 2500);
@@ -358,7 +417,7 @@
     shotBtn.addEventListener('click', () => {
       shotBtn.disabled = true;
       shotBtn.textContent = '📸 ...';
-      chrome.runtime.sendMessage({ type: 'SCREENSHOT' }, async (res) => {
+      safeSendMessage({ type: 'SCREENSHOT' }, async (res) => {
         shotBtn.disabled = false;
         shotBtn.textContent = '📸 Screen';
         if (res?.ok && res.data?.base64) {
@@ -372,7 +431,7 @@
     modeBtn.addEventListener('click', () => {
       autoPilot = !autoPilot;
       autoSteps = 0;
-      chrome.runtime.sendMessage({ type: 'SET_AUTOPILOT', enabled: autoPilot });
+      safeSendMessage({ type: 'SET_AUTOPILOT', enabled: autoPilot });
       updateHud();
     });
 
@@ -389,7 +448,7 @@
       }
     });
 
-    chrome.runtime.sendMessage({ type: 'GET_STATE' }, (res) => {
+    safeSendMessage({ type: 'GET_STATE' }, (res) => {
       if (res?.ok) autoPilot = Boolean(res.data.autoPilot);
       updateHud();
     });
@@ -422,7 +481,7 @@
     busy = true;
     refreshHud('Menjalankan...');
 
-    chrome.runtime.sendMessage({ type: 'RUN_ACTIONS', actions: payload.actions }, async (res) => {
+    safeSendMessage({ type: 'RUN_ACTIONS', actions: payload.actions }, async (res) => {
       if (myEpoch !== abortEpoch) return;
       busy = false;
       refreshHud('');
@@ -622,7 +681,7 @@ function attachToCodeBlock(pre) {
         allowBtn.textContent = 'Menjalankan...';
         resultBox.innerHTML = '';
 
-        chrome.runtime.sendMessage({ type: 'EXECUTE', command }, (res) => {
+        safeSendMessage({ type: 'EXECUTE', command }, (res) => {
           allowBtn.disabled = false;
           allowBtn.textContent = 'Allow & Run';
           if (!res?.ok) {
@@ -663,6 +722,10 @@ function attachToCodeBlock(pre) {
   }
 
   function scan() {
+    if (!isContextValid()) {
+      handleContextInvalidated();
+      return;
+    }
     if (isGeminiGenerating()) return;
     document.querySelectorAll('pre').forEach(attachToCodeBlock);
   }
@@ -672,9 +735,13 @@ function attachToCodeBlock(pre) {
   scan();
 
   let timer = null;
-  const observer = new MutationObserver(() => {
+  domObserver = new MutationObserver(() => {
+    if (!isContextValid()) {
+      handleContextInvalidated();
+      return;
+    }
     clearTimeout(timer);
     timer = setTimeout(scan, 250);
   });
-  observer.observe(document.body, { childList: true, subtree: true });
+  domObserver.observe(document.body, { childList: true, subtree: true });
 })();
