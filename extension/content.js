@@ -895,20 +895,13 @@
             const meta = document.createElement('span');
             meta.className = 'god-history-time';
             meta.textContent = job.running ? `PID ${job.pid}` : `exit=${job.exitCode ?? '?'}`;
-            top.append(cmd, meta);
-            card.appendChild(top);
-
-            if (job.tail) {
-              const pre = document.createElement('pre');
-              pre.className = 'god-job-tail';
-              pre.textContent = job.tail.slice(-600);
-              card.appendChild(pre);
-              pre.scrollTop = pre.scrollHeight;
-            }
-
+            const rightWrap = document.createElement('span');
+            rightWrap.style.display = 'inline-flex';
+            rightWrap.style.alignItems = 'center';
+            rightWrap.style.gap = '6px';
+            rightWrap.style.flexShrink = '0';
+            rightWrap.appendChild(meta);
             if (job.running) {
-              const foot = document.createElement('div');
-              foot.className = 'god-history-actions';
               const killBtn = document.createElement('button');
               killBtn.type = 'button';
               killBtn.className = 'god-history-undo';
@@ -919,8 +912,17 @@
                 killBtn.textContent = 'Stopping...';
                 safeSendMessage({ type: 'KILL_JOB', jobId: job.jobId }, () => renderJobsPanel());
               });
-              foot.appendChild(killBtn);
-              card.appendChild(foot);
+              rightWrap.appendChild(killBtn);
+            }
+            top.append(cmd, rightWrap);
+            card.appendChild(top);
+
+            if (job.tail) {
+              const pre = document.createElement('pre');
+              pre.className = 'god-job-tail';
+              pre.textContent = job.tail.slice(-600);
+              card.appendChild(pre);
+              pre.scrollTop = pre.scrollHeight;
             }
             jobsList.appendChild(card);
           }
