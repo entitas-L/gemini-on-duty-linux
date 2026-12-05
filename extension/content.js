@@ -381,11 +381,26 @@
     }
   }
 
+  const GUARD_TITLE_PREFIX = '[⚠️ Butuh Izin] ';
+
+  function setGuardTitle(active, force = false) {
+    if (active) {
+      if (!document.title.startsWith(GUARD_TITLE_PREFIX)) {
+        document.title = GUARD_TITLE_PREFIX + document.title;
+      }
+    } else if (force || !document.querySelector('.god-guard')) {
+      if (document.title.startsWith(GUARD_TITLE_PREFIX)) {
+        document.title = document.title.slice(GUARD_TITLE_PREFIX.length);
+      }
+    }
+  }
+
   function triggerAbort(source = 'STOP') {
     abortEpoch += 1;
     busy = false;
     autoPilot = false;
     autoSteps = 0;
+    setGuardTitle(false, true);
     refreshHud(`🛑 ${source}...`);
     safeSendMessage({ type: 'ABORT' }, (res) => {
       const n = res?.data?.aborted ?? 0;
@@ -677,7 +692,7 @@ function attachToCodeBlock(pre) {
 
       const triggerRun = (autoSend) => {
         markExecuted(hash);
-        if (guardBox) { guardBox.remove(); guardBox = null; }
+        if (guardBox) { guardBox.remove(); guardBox = null; setGuardTitle(false); }
         runAgentBtn.disabled = true;
         runAgentBtn.textContent = 'Menjalankan...';
         statusSpan.textContent = '';
@@ -740,12 +755,14 @@ function attachToCodeBlock(pre) {
           skipBtn.addEventListener('click', () => {
             guardBox.remove();
             guardBox = null;
+            setGuardTitle(false);
             statusSpan.textContent = 'Ditolak pengguna';
           });
 
           btnRow.append(allowOnceBtn, skipBtn);
           guardBox.append(ul, btnRow);
           bar.insertAdjacentElement('afterend', guardBox);
+          setGuardTitle(true);
         } else {
           autoSteps += 1;
           refreshHud();
