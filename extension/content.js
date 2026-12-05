@@ -144,6 +144,9 @@
         font-size: 12px; padding: 2px 6px; border-radius: 4px; display: flex; align-items: center;
       }
       .god-hud-minimize-btn:hover { background: #27272a; color: #e4e4e7; }
+      .god-hud-full-content {
+        display: flex; align-items: center; gap: 6px;
+      }
       .god-hud-collapsed-content {
         display: none; align-items: center; gap: 6px; font-weight: bold; cursor: pointer;
       }
@@ -400,6 +403,7 @@
     busy = false;
     autoPilot = false;
     autoSteps = 0;
+    document.querySelectorAll('.god-guard').forEach((el) => el.remove());
     setGuardTitle(false, true);
     refreshHud(`🛑 ${source}...`);
     safeSendMessage({ type: 'ABORT' }, (res) => {
@@ -484,9 +488,6 @@
 
     const fullContent = document.createElement('div');
     fullContent.className = 'god-hud-full-content';
-    fullContent.style.display = 'flex';
-    fullContent.style.alignItems = 'center';
-    fullContent.style.gap = '6px';
 
     const shotBtn = document.createElement('button');
     shotBtn.type = 'button';
@@ -611,7 +612,7 @@
   window.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     const now = Date.now();
-    if (now - lastEscAt < 500 && (busy || autoPilot)) {
+    if (now - lastEscAt < 500 && (busy || autoPilot || Boolean(document.querySelector('.god-guard')))) {
       lastEscAt = 0;
       triggerAbort('ESC×2');
     } else {
