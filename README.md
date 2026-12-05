@@ -9,21 +9,21 @@ An unofficial Linux (X11 & Wayland) local companion and Chromium Manifest V3 ext
 - **Zero-Dependency Local Companion (`companion/server.js`):** Pure Node.js HTTP server bound strictly to `127.0.0.1:43123` with persistent token authentication (`~/.config/gemini-on-duty/token`, `chmod 600`), automatic X11/Wayland detection, timestamped logs, and graceful shutdown.
 - **Shell & Background Jobs:** Run shell commands with configurable timeouts or detached background jobs with log inspection and kill support.
 - **Direct File System API:** `read`, `write`, `append`, `patch`, `list`, `stat`, `search`, and `delete` local files cleanly without shell escaping issues.
-- **Clipboard API (`/clipboard`):** Read and write the system clipboard (`xclip` on X11, `wl-clipboard` on Wayland) directly from agent actions.
-- **GUI & Desktop Vision (X11 & Wayland):** Control mouse, keyboard, and windows (`xdotool` / `wmctrl` on X11), capture configurable `JPG` or `PNG` desktop screenshots (`maim` on X11, `grim` on Wayland), and attach them directly into the Gemini Web chat input.
+- **Clipboard API (`/clipboard`):** Read and write the system clipboard (`xclip` or `xsel` on X11, `wl-clipboard` on Wayland) directly from agent actions.
+- **GUI & Desktop Vision (All-Linux X11 & Wayland):** Control mouse, keyboard, and windows (`xdotool` / `wmctrl` on X11, `ydotool` on Wayland), capture configurable `JPG` or `PNG` desktop screenshots with automatic multi-compositor fallback (`maim` → `scrot` → `import` on X11; `grim` → `spectacle` → `gnome-screenshot` on Wayland), and attach them directly into the Gemini Web chat input.
 - **Draggable HUD & Popup Settings:** Reposition or minimize the floating browser HUD (persisted in `localStorage`), configure `Max Auto Steps` (`1–50`), default screenshot format (`JPG`/`PNG`), and JPEG quality (`1–10`) live from the extension popup, and recover cleanly with a one-click `🔄 Reload tab` button if the extension is reloaded.
 - **3-Layer Safety Guard:**
-  1. **Hybrid Auto-Pilot Guard:** Automatically pauses, prefixes the browser tab title with `[⚠️ Butuh Izin] `, and asks for explicit confirmation on risky actions (`sudo`, `rm -rf`, `pacman`, `systemctl`, `fs:delete`, writes outside `$HOME`, or sensitive dotfiles).
+  1. **Hybrid Auto-Pilot Guard:** Automatically pauses, prefixes the browser tab title with `[⚠️ Butuh Izin] `, and asks for explicit confirmation on risky actions (`sudo`, `rm -rf`, `pacman`/`apt`/`dnf`/`zypper`/`apk`/`flatpak`/`snap`, `systemctl`, `fs:delete`, writes outside `$HOME`, or sensitive dotfiles).
   2. **Hard Kill Switch:** Click **STOP** in the browser HUD or press `Esc` twice quickly to abort queued actions, dismiss active Guard prompts, and `SIGKILL` active companion process groups.
   3. **OS-Level Panic Hotkey (`panic.sh`):** Bind to your desktop environment's global shortcut to restart the companion service and terminate any running `xdotool`/`maim` process immediately.
 
 ## Requirements
 
-- **OS:** Linux with an X11 or Wayland session (tested on CachyOS with LXQt / X11)
+- **OS:** Any modern Linux distro with X11 or Wayland (Arch/CachyOS, Ubuntu/Debian, Fedora, openSUSE, Alpine, etc.)
 - **Runtime:** Node.js 18+
 - **Browser:** Chromium-based browser (Chrome, Brave, Vivaldi, Edge, etc.)
-- **X11 Utilities:** `xdotool`, `maim`, `xclip` (optional: `wmctrl`, `libnotify` for desktop alerts)
-- **Wayland Utilities (when using Wayland):** `grim` (screenshots), `wl-clipboard` (clipboard)
+- **X11 Utilities:** `xdotool`, `maim` (or `scrot` / `imagemagick`), `xclip` (or `xsel`), optional `wmctrl` & `libnotify`
+- **Wayland Utilities:** `grim` (wlroots) / `spectacle` (KDE) / `gnome-screenshot` (GNOME), `wl-clipboard`, optional `ydotool`
 
 ## Installation
 
@@ -38,6 +38,22 @@ sudo pacman -S --needed nodejs xdotool maim xclip wmctrl
 ```bash
 sudo apt install nodejs xdotool maim xclip wmctrl
 ```
+
+**Fedora:**
+```bash
+sudo dnf install nodejs xdotool maim xclip wmctrl
+```
+
+**openSUSE:**
+```bash
+sudo zypper install nodejs xdotool maim xclip wmctrl
+```
+
+**Alpine Linux:**
+```bash
+sudo apk add nodejs xdotool maim xclip wmctrl
+```
+*(For Wayland sessions, install `wl-clipboard` plus `grim`, `spectacle`, or `gnome-screenshot` depending on your compositor.)*
 
 ### 2. Clone & start the companion server
 
@@ -87,6 +103,14 @@ Bind a global shortcut (for example `Ctrl+Alt+K` or `Super+Escape`) in your desk
   - `Manual` / `Hybrid` — Toggles guarded auto-execution and shows live step progress.
   - `STOP` — Immediately aborts running tasks, kills child processes, and dismisses active Guard prompts.
   - `_` — Minimizes the HUD into a compact status pill (click the pill to expand).
+
+## Testing
+
+Run the zero-dependency smoke test suite locally (also executed automatically on Ubuntu via GitHub Actions):
+
+```bash
+npm test
+```
 
 ## Security Notes
 
