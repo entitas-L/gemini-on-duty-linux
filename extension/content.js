@@ -21,7 +21,7 @@
   );
 
   function markExecuted(hash) {
-    markExecuted(hash);
+    executedHashes.add(hash);
     try {
       const arr = [...executedHashes].slice(-200);
       sessionStorage.setItem(EXEC_STORAGE_KEY, JSON.stringify(arr));
