@@ -11,6 +11,9 @@ const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_OUTPUT_BYTES = 256 * 1024;
 const SHELL_BIN = process.env.GOD_SHELL || '/bin/bash';
 const X11_DISPLAY = process.env.DISPLAY || ':0';
+const WAYLAND_DISPLAY = process.env.WAYLAND_DISPLAY || '';
+const IS_WAYLAND = Boolean(WAYLAND_DISPLAY) || process.env.XDG_SESSION_TYPE === 'wayland';
+const DISPLAY_SERVER = IS_WAYLAND ? 'wayland' : 'x11';
 
 const CONFIG_DIR = path.join(os.homedir(), '.config', 'gemini-on-duty');
 const TOKEN_FILE = path.join(CONFIG_DIR, 'token');
@@ -45,8 +48,16 @@ function hasCommand(cmd) {
 }
 
 function copyToClipboard(text) {
-  if (!hasCommand('xclip')) return false;
-  const proc = spawn('xclip', ['-selection', 'clipboard'], {
+  let cmd = null;
+  let args = [];
+  if (IS_WAYLAND && hasCommand('wl-copy')) {
+    cmd = 'wl-copy';
+  } else if (hasCommand('xclip')) {
+    cmd = 'xclip';
+    args = ['-selection', 'clipboard'];
+  }
+  if (!cmd) return false;
+  const proc = spawn(cmd, args, {
     stdio: ['pipe', 'ignore', 'ignore'],
     detached: true,
     env: baseEnv(),
@@ -276,7 +287,52 @@ function runTool(bin, args, timeoutMs = 15_000) {
   });
 }
 
+async function handleGuiWayland(body) {
+  const { action } = body;
+  if (!hasCommand('ydotool')) {
+    throw new Error("Tool 'ydotool' belum terpasang untuk sesi Wayland. Jalankan: sudo pacman -S ydotool");
+  }
+  switch (action) {
+    case 'move':
+      await runTool('ydotool', ['mousemove', '--absolute', '-x', String(body.x), '-y', String(body.y)]);
+      return { ok: true };
+    case 'click': {
+      const btnMap = { 1: '0xC0', 2: '0xC2', 3: '0xC1' };
+      const code = btnMap[Number(body.button) || 1] || '0xC0';
+      await runTool('ydotool', ['mousemove', '--absolute', '-x', String(body.x), '-y', String(body.y)]);
+      await runTool('ydotool', ['click', code]);
+      return { ok: true };
+    }
+    case 'doubleclick':
+      await runTool('ydotool', ['mousemove', '--absolute', '-x', String(body.x), '-y', String(body.y)]);
+      await runTool('ydotool', ['click', '--repeat', '2', '--next-delay', '80', '0xC0']);
+      return { ok: true };
+    case 'rightclick':
+      await runTool('ydotool', ['mousemove', '--absolute', '-x', String(body.x), '-y', String(body.y)]);
+      await runTool('ydotool', ['click', '0xC1']);
+      return { ok: true };
+    case 'scroll': {
+      const amt = Math.abs(Number(body.amount) || 3);
+      const dy = body.direction === 'up' ? amt : -amt;
+      if (body.x != null && body.y != null) {
+        await runTool('ydotool', ['mousemove', '--absolute', '-x', String(body.x), '-y', String(body.y)]);
+      }
+      await runTool('ydotool', ['mousemove', '--wheel', '--', '0', String(dy)]);
+      return { ok: true };
+    }
+    case 'type':
+      await runTool('ydotool', ['type', '--key-delay', String(body.delay ?? 12), '--', String(body.text ?? '')]);
+      return { ok: true };
+    case 'key':
+      await runTool('ydotool', ['key', String(body.keys)]);
+      return { ok: true };
+    default:
+      throw new Error(`Action gui '${action}' belum didukung di backend Wayland (ydotool)`);
+  }
+}
+
 async function handleGui(body) {
+  if (IS_WAYLAND) return handleGuiWayland(body);
   const { action } = body;
 
   switch (action) {
@@ -333,25 +389,42 @@ async function handleGui(body) {
   }
 }
 
-// --- 4. X11 SCREENSHOT (maim -> Base64 JPEG default, opsional PNG) ---
+// --- 4. SCREENSHOT (X11: maim | Wayland: grim -> Base64 JPEG default, opsional PNG) ---
 function takeScreenshot(body = {}) {
   return new Promise((resolve, reject) => {
-    if (!hasCommand('maim')) {
-      return reject(new Error("Tool 'maim' belum terpasang. Jalankan: sudo pacman -S maim"));
-    }
-
     const fmt = body.format === 'png' ? 'png' : 'jpg';
     const mime = fmt === 'png' ? 'image/png' : 'image/jpeg';
-    const args = [`--format=${fmt}`];
-    if (fmt === 'jpg') {
-      const q = Math.min(10, Math.max(1, Number(body.quality) || 7));
-      args.push(`--quality=${q}`);
-    }
-    if (body.geometry) args.push('-g', String(body.geometry));
-    if (body.windowId) args.push('-i', String(body.windowId));
-    if (body.hideCursor) args.push('-u');
+    let bin = 'maim';
+    let args = [];
 
-    const child = spawn('maim', args, { detached: true, env: baseEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
+    if (IS_WAYLAND) {
+      if (!hasCommand('grim')) {
+        return reject(new Error("Tool 'grim' belum terpasang untuk Wayland. Jalankan: sudo pacman -S grim"));
+      }
+      bin = 'grim';
+      args = ['-t', fmt === 'png' ? 'png' : 'jpeg'];
+      if (fmt === 'jpg') {
+        const rawQ = Number(body.quality) || 7;
+        const grimQ = rawQ <= 10 ? Math.min(100, Math.max(10, rawQ * 10)) : Math.min(100, Math.max(1, rawQ));
+        args.push('-q', String(grimQ));
+      }
+      if (body.geometry) args.push('-g', String(body.geometry));
+      args.push('-');
+    } else {
+      if (!hasCommand('maim')) {
+        return reject(new Error("Tool 'maim' belum terpasang. Jalankan: sudo pacman -S maim"));
+      }
+      args = [`--format=${fmt}`];
+      if (fmt === 'jpg') {
+        const q = Math.min(10, Math.max(1, Number(body.quality) || 7));
+        args.push(`--quality=${q}`);
+      }
+      if (body.geometry) args.push('-g', String(body.geometry));
+      if (body.windowId) args.push('-i', String(body.windowId));
+      if (body.hideCursor) args.push('-u');
+    }
+
+    const child = spawn(bin, args, { detached: true, env: baseEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
     const entry = { child, aborted: false };
     activeProcs.add(entry);
 
@@ -417,14 +490,16 @@ const server = http.createServer(async (req, res) => {
       status: 'online',
       version: '2.2.0',
       platform: 'linux',
+      displayServer: DISPLAY_SERVER,
       shell: SHELL_BIN,
-      display: X11_DISPLAY,
+      display: IS_WAYLAND ? WAYLAND_DISPLAY : X11_DISPLAY,
       activeProcs: activeProcs.size,
       capabilities: {
         shell: true,
         fs: true,
-        gui: hasCommand('xdotool'),
-        screenshot: hasCommand('maim'),
+        gui: IS_WAYLAND ? hasCommand('ydotool') : hasCommand('xdotool'),
+        screenshot: IS_WAYLAND ? hasCommand('grim') : hasCommand('maim'),
+        clipboard: IS_WAYLAND ? hasCommand('wl-copy') : hasCommand('xclip'),
       },
     }, origin);
   }
@@ -502,6 +577,6 @@ server.listen(PORT, HOST, () => {
   console.log('  Gemini on Duty v2.2 — Guarded Linux Agent');
   console.log('===============================================');
   console.log(`Server       : http://${HOST}:${PORT}`);
-  console.log(`Display X11  : ${X11_DISPLAY}`);
+  console.log(`Display      : ${DISPLAY_SERVER.toUpperCase()} (${IS_WAYLAND ? WAYLAND_DISPLAY : X11_DISPLAY})`);
   console.log(`Pairing Code : ${PAIRING_CODE} ${copied ? '(tersalin ke clipboard)' : ''}`);
 });
