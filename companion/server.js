@@ -245,6 +245,79 @@ function handleFs(body) {
     return { ok: true, deleted: target };
   }
 
+  if (action === 'stat') {
+    if (!fs.existsSync(target)) {
+      return { ok: true, path: target, exists: false };
+    }
+    const st = fs.lstatSync(target);
+    return {
+      ok: true,
+      path: target,
+      exists: true,
+      type: st.isDirectory() ? 'dir' : st.isSymbolicLink() ? 'link' : 'file',
+      size: st.size,
+      mtime: st.mtime.toISOString(),
+      mode: (st.mode & 0o777).toString(8),
+    };
+  }
+
+  if (action === 'search') {
+    const pattern = String(body.pattern ?? '');
+    if (!pattern) throw new Error('Field pattern wajib diisi untuk fs search');
+    const flags = body.caseSensitive ? '' : 'i';
+    const matcher = body.regex
+      ? new RegExp(pattern, flags)
+      : new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, (ch) => '\\' + ch), flags);
+    const maxResults = Math.min(Math.max(Number(body.maxResults) || 100, 1), 500);
+    const maxDepth = Math.min(Math.max(Number(body.maxDepth) || 6, 1), 20);
+    const ignoreDirs = new Set(['.git', 'node_modules', 'dist', 'build', 'target', '.cache']);
+    const matches = [];
+    let truncated = false;
+
+    const searchFile = (filePath) => {
+      let st;
+      try { st = fs.statSync(filePath); } catch { return; }
+      if (!st.isFile() || st.size > 2 * 1024 * 1024) return;
+      let buf;
+      try { buf = fs.readFileSync(filePath); } catch { return; }
+      if (buf.subarray(0, 1024).includes(0)) return;
+      const lines = buf.toString('utf8').split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        if (matcher.test(lines[i])) {
+          matches.push({ file: filePath, line: i + 1, text: lines[i].slice(0, 240) });
+          if (matches.length >= maxResults) {
+            truncated = true;
+            return;
+          }
+        }
+      }
+    };
+
+    const walk = (dir, depth) => {
+      if (truncated || depth > maxDepth) return;
+      let entries;
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const entry of entries) {
+        if (truncated) return;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (!ignoreDirs.has(entry.name)) walk(full, depth + 1);
+        } else if (entry.isFile()) {
+          searchFile(full);
+        }
+      }
+    };
+
+    const rootStat = fs.statSync(target);
+    if (rootStat.isFile()) {
+      searchFile(target);
+    } else {
+      walk(target, 0);
+    }
+
+    return { ok: true, path: target, pattern, totalMatches: matches.length, truncated, matches };
+  }
+
   throw new Error(`Action fs tidak dikenal: ${action}`);
 }
 
