@@ -882,7 +882,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && req.url === '/health') {
     return sendJson(res, 200, {
       status: 'online',
-      version: '2.7.0',
+      version: '2.8.0',
       platform: 'linux',
       displayServer: DISPLAY_SERVER,
       shell: SHELL_BIN,
@@ -907,7 +907,7 @@ const server = http.createServer(async (req, res) => {
 
   try {
     if (req.method === 'POST' && req.url === '/pair') {
-      return sendJson(res, 200, { paired: true, version: '2.7.0', os: `${os.type()} ${os.release()}` }, origin);
+      return sendJson(res, 200, { paired: true, version: '2.8.0', os: `${os.type()} ${os.release()}` }, origin);
     }
 
     if (req.method === 'POST' && req.url === '/abort') {
@@ -987,7 +987,7 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, HOST, () => {
   const copied = copyToClipboard(PAIRING_CODE);
   console.log('===============================================');
-  console.log('  Gemini on Duty v2.7 — Guarded Linux Agent');
+  console.log('  Gemini on Duty v2.8 — Guarded Linux Agent');
   console.log('===============================================');
   console.log(`Server       : http://${HOST}:${PORT}`);
   console.log(`Display      : ${DISPLAY_SERVER.toUpperCase()} (${IS_WAYLAND ? WAYLAND_DISPLAY : X11_DISPLAY})`);

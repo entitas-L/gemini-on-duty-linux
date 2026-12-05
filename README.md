@@ -11,7 +11,7 @@ An unofficial Linux (X11 & Wayland) local companion and Chromium Manifest V3 ext
 - **Direct File System API:** `read`, `write`, `append`, `patch`, `list`, `stat`, `search`, and `delete` local files cleanly without shell escaping issues.
 - **Clipboard API (`/clipboard`):** Read and write the system clipboard (`xclip` or `xsel` on X11, `wl-clipboard` on Wayland) directly from agent actions.
 - **GUI & Desktop Vision (All-Linux X11 & Wayland):** Control mouse, keyboard, and windows (`xdotool` / `wmctrl` on X11, `ydotool` on Wayland), capture configurable `JPG` or `PNG` desktop screenshots with automatic multi-compositor fallback (`maim` → `scrot` → `import` on X11; `grim` → `spectacle` → `gnome-screenshot` on Wayland), and attach them directly into the Gemini Web chat input.
-- **Draggable HUD, Action History, Diff Preview & Project Profiles:** Reposition or minimize the floating browser HUD (persisted in `localStorage`), inspect the last 15 actions via the `📜` Action History popover, review visual file diffs (`👁️ Diff` & Hybrid Guard banner) before executing `patch`/`write`/`delete`, switch **Project Profiles** (`defaultCwd` + **Custom Guard Rules**) in one click, export/import popup settings as JSON, configure `Max Auto Steps` (`1–50`) and screenshot quality live, and recover cleanly with `🔄 Reload tab`.
+- **Draggable HUD, Action History + 1-Click Undo, Diff Preview & Project Profiles:** Reposition or minimize the floating browser HUD (persisted in `localStorage`), inspect the last 15 actions via the `📜` Action History popover with **1-Click Undo (`↩`)** backed by automatic companion FS snapshots (last 25 edits/deletes), review visual file diffs (`👁️ Diff` & Hybrid Guard banner) before executing `patch`/`write`/`delete`, switch **Project Profiles** (`defaultCwd` + **Custom Guard Rules**) in one click, export/import popup settings as JSON, guard against malformed GoD JSON blocks, and recover cleanly with `🔄 Reload tab`.
 - **3-Layer Safety Guard:**
   1. **Hybrid Auto-Pilot Guard:** Automatically pauses, prefixes the browser tab title with `[⚠️ Butuh Izin] `, and asks for explicit confirmation on risky actions (`sudo`, `rm -rf`, `pacman`/`apt`/`dnf`/`zypper`/`apk`/`flatpak`/`snap`, `systemctl`, `fs:delete`, writes outside `$HOME`, or sensitive dotfiles).
   2. **Hard Kill Switch:** Click **STOP** in the browser HUD or press `Esc` twice quickly to abort queued actions, dismiss active Guard prompts, and `SIGKILL` active companion process groups.
@@ -102,7 +102,7 @@ Bind a global shortcut (for example `Ctrl+Alt+K` or `Super+Escape`) in your desk
   - `⋮⋮` — Drag handle to reposition the HUD anywhere on screen (saved in `localStorage`).
   - `Screen` — Captures your desktop using your popup's default format/quality (`JPG` or `PNG`) and attaches it to the chat box.
   - `Manual` / `Hybrid` — Toggles guarded auto-execution and shows live step progress.
-  - `📜` — Opens the Action History popover showing the last 15 actions with timestamps and status (`✔` / `✖` / `🛑`).
+  - `📜` — Opens the Action History popover showing the last 15 actions with timestamps, status (`✔` / `✖` / `🛑`), and **↩ Undo** buttons to restore automatic FS backups (`POST /fs/undo`).
   - `STOP` — Immediately aborts running tasks, kills child processes, and dismisses active Guard prompts.
   - `_` — Minimizes the HUD into a compact status pill (click the pill to expand).
 
