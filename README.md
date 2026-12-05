@@ -1,26 +1,29 @@
 # gemini-on-duty-linux
 
-An unofficial Linux (X11) local companion and Chromium Manifest V3 extension that bridges **Gemini Web (`gemini.google.com`)** to your local Linux desktop—with zero API keys and zero npm dependencies.
+An unofficial Linux (X11 & Wayland) local companion and Chromium Manifest V3 extension that bridges **Gemini Web (`gemini.google.com`)** to your local Linux desktop—with zero API keys and zero npm dependencies.
 
-> **Original Project Credit:** Inspired by **[McFlurry76/gemini-on-duty](https://github.com/McFlurry76/gemini-on-duty)** (originally built for Windows). This repository is an independent Linux remake rewritten from scratch for Arch/CachyOS and X11 desktop environments.
+> **Original Project Credit:** Inspired by **[McFlurry76/gemini-on-duty](https://github.com/McFlurry76/gemini-on-duty)** (originally built for Windows). This repository is an independent Linux remake rewritten from scratch for Arch/CachyOS and modern Linux desktop environments.
 
 ## Features
 
-- **Zero-Dependency Local Companion (`companion/server.js`):** Pure Node.js HTTP server bound strictly to `127.0.0.1:43123` with persistent token authentication (`~/.config/gemini-on-duty/token`, `chmod 600`).
+- **Zero-Dependency Local Companion (`companion/server.js`):** Pure Node.js HTTP server bound strictly to `127.0.0.1:43123` with persistent token authentication (`~/.config/gemini-on-duty/token`, `chmod 600`), automatic X11/Wayland detection, timestamped logs, and graceful shutdown.
 - **Shell & Background Jobs:** Run shell commands with configurable timeouts or detached background jobs with log inspection and kill support.
-- **Direct File System API:** `read`, `write`, `append`, `patch`, `list`, and `delete` local files cleanly without shell escaping issues.
-- **X11 GUI & Desktop Vision:** Control mouse, keyboard, and windows (`xdotool` / `wmctrl`), capture desktop screenshots (`maim`), and attach them directly into the Gemini Web chat input.
+- **Direct File System API:** `read`, `write`, `append`, `patch`, `list`, `stat`, `search`, and `delete` local files cleanly without shell escaping issues.
+- **Clipboard API (`/clipboard`):** Read and write the system clipboard (`xclip` on X11, `wl-clipboard` on Wayland) directly from agent actions.
+- **GUI & Desktop Vision (X11 & Wayland):** Control mouse, keyboard, and windows (`xdotool` / `wmctrl` on X11), capture configurable `JPG` or `PNG` desktop screenshots (`maim` on X11, `grim` on Wayland), and attach them directly into the Gemini Web chat input.
+- **Draggable HUD & Popup Settings:** Reposition or minimize the floating browser HUD (persisted in `localStorage`), configure `Max Auto Steps` (`1–50`), default screenshot format (`JPG`/`PNG`), and JPEG quality (`1–10`) live from the extension popup, and recover cleanly with a one-click `🔄 Reload tab` button if the extension is reloaded.
 - **3-Layer Safety Guard:**
-  1. **Hybrid Auto-Pilot Guard:** Automatically pauses and asks for explicit confirmation on risky actions (`sudo`, `rm -rf`, `pacman`, `systemctl`, `fs:delete`, writes outside `$HOME`, or sensitive dotfiles).
-  2. **Hard Kill Switch:** Click **STOP** in the browser HUD or press `Esc` twice quickly to abort queued actions and `SIGKILL` active companion process groups.
+  1. **Hybrid Auto-Pilot Guard:** Automatically pauses, prefixes the browser tab title with `[⚠️ Butuh Izin] `, and asks for explicit confirmation on risky actions (`sudo`, `rm -rf`, `pacman`, `systemctl`, `fs:delete`, writes outside `$HOME`, or sensitive dotfiles).
+  2. **Hard Kill Switch:** Click **STOP** in the browser HUD or press `Esc` twice quickly to abort queued actions, dismiss active Guard prompts, and `SIGKILL` active companion process groups.
   3. **OS-Level Panic Hotkey (`panic.sh`):** Bind to your desktop environment's global shortcut to restart the companion service and terminate any running `xdotool`/`maim` process immediately.
 
 ## Requirements
 
-- **OS:** Linux with an X11 session (tested on CachyOS with LXQt)
+- **OS:** Linux with an X11 or Wayland session (tested on CachyOS with LXQt / X11)
 - **Runtime:** Node.js 18+
 - **Browser:** Chromium-based browser (Chrome, Brave, Vivaldi, Edge, etc.)
 - **X11 Utilities:** `xdotool`, `maim`, `xclip` (optional: `wmctrl`, `libnotify` for desktop alerts)
+- **Wayland Utilities (when using Wayland):** `grim` (screenshots), `wl-clipboard` (clipboard)
 
 ## Installation
 
@@ -77,10 +80,13 @@ Bind a global shortcut (for example `Ctrl+Alt+K` or `Super+Escape`) in your desk
 
 - **Manual Shell Blocks:** Click **Run on Linux** below any code block in Gemini Web to review/edit and run it.
 - **Agent Mode (JSON Actions):** Paste the prompt template in [`docs/GEM_PROMPT.md`](docs/GEM_PROMPT.md) into a Gemini Gem or new chat so Gemini emits structured `{"god": true, "actions": [...]}` blocks.
-- **HUD Controls (bottom-right of Gemini Web):**
-  - `Screen` — Captures your desktop and attaches the PNG to the chat box.
-  - `Manual` / `Hybrid` — Toggles guarded auto-execution.
-  - `STOP` — Immediately aborts running tasks and kills child processes.
+- **Popup Settings:** Click the extension icon to configure **Max Auto Steps** (`1–50`), default **Screenshot Format** (`JPG` / `PNG`), and **JPEG Quality** (`1–10`)—changes sync immediately to active Gemini tabs.
+- **HUD Controls (floating overlay on Gemini Web):**
+  - `⋮⋮` — Drag handle to reposition the HUD anywhere on screen (saved in `localStorage`).
+  - `Screen` — Captures your desktop using your popup's default format/quality (`JPG` or `PNG`) and attaches it to the chat box.
+  - `Manual` / `Hybrid` — Toggles guarded auto-execution and shows live step progress.
+  - `STOP` — Immediately aborts running tasks, kills child processes, and dismisses active Guard prompts.
+  - `_` — Minimizes the HUD into a compact status pill (click the pill to expand).
 
 ## Security Notes
 
