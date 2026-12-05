@@ -153,6 +153,11 @@ async function handleClipboard(body = {}) {
   throw new Error(`Action clipboard tidak dikenal: ${action}`);
 }
 
+function log(...args) {
+  const ts = new Date().toTimeString().slice(0, 8);
+  console.log(`[${ts}]`, ...args);
+}
+
 function killProcessGroup(pid, signal = 'SIGKILL') {
   if (!pid) return false;
   try {
@@ -182,7 +187,7 @@ function abortAll() {
       job.running = false;
     }
   }
-  console.log(`[ABORT] Menghentikan paksa ${killed} proses aktif.`);
+  log(`[ABORT] Menghentikan paksa ${killed} proses aktif.`);
   return killed;
 }
 
@@ -681,32 +686,32 @@ const server = http.createServer(async (req, res) => {
       if (!command || typeof command !== 'string') {
         return sendJson(res, 400, { error: 'Field command wajib diisi' }, origin);
       }
-      console.log(`[EXEC${background ? ':BG' : ''}] (${cwd || '~'}) $ ${command}`);
+      log(`[EXEC${background ? ':BG' : ''}] (${cwd || '~'}) $ ${command}`);
       const result = await runCommand(command, cwd, timeoutMs ?? DEFAULT_TIMEOUT_MS, Boolean(background));
       return sendJson(res, 200, result, origin);
     }
 
     if (req.method === 'POST' && req.url === '/fs') {
       const body = await readBody(req);
-      console.log(`[FS:${body.action}] ${body.path}`);
+      log(`[FS:${body.action}] ${body.path}`);
       return sendJson(res, 200, handleFs(body), origin);
     }
 
     if (req.method === 'POST' && req.url === '/gui') {
       const body = await readBody(req);
-      console.log(`[GUI:${body.action}]`, JSON.stringify(body));
+      log(`[GUI:${body.action}]`, JSON.stringify(body));
       return sendJson(res, 200, await handleGui(body), origin);
     }
 
     if (req.method === 'POST' && req.url === '/screenshot') {
       const body = await readBody(req);
-      console.log('[SCREENSHOT]');
+      log('[SCREENSHOT]');
       return sendJson(res, 200, await takeScreenshot(body), origin);
     }
 
     if (req.method === 'POST' && req.url === '/clipboard') {
       const body = await readBody(req);
-      console.log(`[CLIPBOARD:${body.action || 'read'}]`);
+      log(`[CLIPBOARD:${body.action || 'read'}]`);
       return sendJson(res, 200, await handleClipboard(body), origin);
     }
 
@@ -743,3 +748,24 @@ server.listen(PORT, HOST, () => {
   console.log(`Display      : ${DISPLAY_SERVER.toUpperCase()} (${IS_WAYLAND ? WAYLAND_DISPLAY : X11_DISPLAY})`);
   console.log(`Pairing Code : ${PAIRING_CODE} ${copied ? '(tersalin ke clipboard)' : ''}`);
 });
+
+let shuttingDown = false;
+function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  log(`[SHUTDOWN] Menerima ${signal}, membersihkan proses aktif...`);
+  abortAll();
+  const forceTimer = setTimeout(() => {
+    log('[SHUTDOWN] Paksa keluar setelah timeout.');
+    process.exit(0);
+  }, 3000);
+  forceTimer.unref();
+  server.close(() => {
+    clearTimeout(forceTimer);
+    log('[SHUTDOWN] Server berhenti dengan rapi.');
+    process.exit(0);
+  });
+}
+
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));
