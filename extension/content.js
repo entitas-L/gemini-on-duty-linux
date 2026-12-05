@@ -21,13 +21,22 @@
     }
   })();
 
-  function recordHistory(label, status, detail = '') {
-    const time = new Date().toTimeString().slice(0, 8);
-    actionHistory.unshift({ time, label, status, detail: String(detail || '').slice(0, 120) });
-    if (actionHistory.length > MAX_HISTORY_ITEMS) actionHistory = actionHistory.slice(0, MAX_HISTORY_ITEMS);
+  function persistHistory() {
     try {
       sessionStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(actionHistory));
     } catch {}
+  }
+
+  function recordHistory(label, status, detail = '', extra = {}) {
+    const time = new Date().toTimeString().slice(0, 8);
+    const entry = { time, label, status, detail: String(detail || '').slice(0, 120) };
+    if (Array.isArray(extra.backupIds) && extra.backupIds.length > 0) {
+      entry.backupIds = extra.backupIds;
+      entry.undone = false;
+    }
+    actionHistory.unshift(entry);
+    if (actionHistory.length > MAX_HISTORY_ITEMS) actionHistory = actionHistory.slice(0, MAX_HISTORY_ITEMS);
+    persistHistory();
     document.getElementById(HUD_ID)?._renderHistory?.();
   }
 
@@ -233,6 +242,14 @@
       .god-history-label { font-family: ui-monospace, monospace; font-size: 11px; color: #f4f4f5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .god-history-time { color: #71717a; font-size: 10px; flex-shrink: 0; }
       .god-history-detail { color: #a1a1aa; font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .god-history-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; margin-top: 3px; }
+      .god-history-undo {
+        padding: 1px 7px; border-radius: 4px; border: 1px solid #3f3f46;
+        background: #27272a; color: #fde68a; cursor: pointer; font-size: 10px; font-weight: 600;
+      }
+      .god-history-undo:hover { background: #3f3f46; }
+      .god-history-undo:disabled { opacity: 0.5; cursor: default; }
+      .god-history-undone { color: #86efac; font-size: 10px; font-weight: 600; }
       .god-history-item.ok { border-left: 3px solid #22c55e; }
       .god-history-item.err { border-left: 3px solid #ef4444; }
       .god-history-item.abort { border-left: 3px solid #f59e0b; }
@@ -685,6 +702,45 @@
           det.textContent = item.detail;
           row.appendChild(det);
         }
+        if (Array.isArray(item.backupIds) && item.backupIds.length > 0) {
+          const foot = document.createElement('div');
+          foot.className = 'god-history-actions';
+          if (item.undone) {
+            const doneTag = document.createElement('span');
+            doneTag.className = 'god-history-undone';
+            doneTag.textContent = '↩ Sudah di-undo';
+            foot.appendChild(doneTag);
+          } else {
+            const undoBtn = document.createElement('button');
+            undoBtn.type = 'button';
+            undoBtn.className = 'god-history-undo';
+            const countLabel = item.backupIds.length > 1 ? ` (${item.backupIds.length})` : '';
+            undoBtn.textContent = `↩ Undo${countLabel}`;
+            undoBtn.title = 'Pulihkan file ke kondisi sebelum aksi ini';
+            undoBtn.addEventListener('click', () => {
+              undoBtn.disabled = true;
+              undoBtn.textContent = '↩ Memulihkan...';
+              safeSendMessage({ type: 'UNDO_BACKUP', backupIds: item.backupIds }, (res) => {
+                if (res?.ok) {
+                  item.undone = true;
+                  persistHistory();
+                  const n = res.data?.count || item.backupIds.length;
+                  recordHistory('fs:undo', 'ok', `${n} perubahan dipulihkan`);
+                  refreshHud(`↩ Undo (${n})`);
+                  setTimeout(() => refreshHud(''), 2500);
+                } else {
+                  undoBtn.disabled = false;
+                  undoBtn.textContent = `↩ Undo${countLabel}`;
+                  recordHistory('fs:undo', 'err', res?.error || 'Undo gagal');
+                  refreshHud('✖ Undo gagal');
+                  setTimeout(() => refreshHud(''), 2500);
+                }
+              });
+            });
+            foot.appendChild(undoBtn);
+          }
+          row.appendChild(foot);
+        }
         histList.appendChild(row);
       }
     };
@@ -857,12 +913,19 @@
       if (settled) return;
       settled = true;
       activeAbortCallback = null;
+      const backupIds = Array.isArray(out.results)
+        ? out.results.map((r) => r?.backupId).filter(Boolean)
+        : [];
+      const extra = backupIds.length > 0 ? { backupIds } : {};
       if (out.ok) {
-        recordHistory(histLabel, 'ok', `${payload.actions.length} aksi selesai`);
+        const detail = backupIds.length > 0
+          ? `${payload.actions.length} aksi selesai · ${backupIds.length} backup`
+          : `${payload.actions.length} aksi selesai`;
+        recordHistory(histLabel, 'ok', detail, extra);
       } else if (out.aborted) {
-        recordHistory(histLabel, 'abort', out.error || 'Dihentikan');
+        recordHistory(histLabel, 'abort', out.error || 'Dihentikan', extra);
       } else {
-        recordHistory(histLabel, 'err', out.error || 'Gagal');
+        recordHistory(histLabel, 'err', out.error || 'Gagal', extra);
       }
       onDone?.(out);
     };
@@ -877,7 +940,12 @@
       refreshHud('');
 
       if (!res?.ok) {
-        finish({ ok: false, aborted: Boolean(res?.aborted), error: res?.error || 'Tidak ada respons' });
+        finish({
+          ok: false,
+          aborted: Boolean(res?.aborted),
+          error: res?.error || 'Tidak ada respons',
+          results: res?.data?.results,
+        });
         return;
       }
 
@@ -987,12 +1055,31 @@ function attachToCodeBlock(pre) {
     if (rawText.startsWith('[GOD_RESULT]') || rawText.startsWith('=== TES KONEKSI')) return;
 
     const godPayload = parseGodPayload(rawText);
+    const malformedGod = !godPayload && rawText.startsWith('{') && /"god"\s*:\s*true/.test(rawText) && /"actions"\s*:/.test(rawText);
 
     if (pre.dataset.godAttached === 'agent') return;
-    if (pre.dataset.godAttached === 'bash') {
+    if (pre.dataset.godAttached === 'invalid-god') {
       if (!godPayload) return;
       const nextEl = pre.nextElementSibling;
       if (nextEl?.classList.contains('god-bar')) nextEl.remove();
+    }
+    if (pre.dataset.godAttached === 'bash') {
+      if (!godPayload && !malformedGod) return;
+      const nextEl = pre.nextElementSibling;
+      if (nextEl?.classList.contains('god-bar')) nextEl.remove();
+    }
+
+    if (malformedGod) {
+      pre.dataset.godAttached = 'invalid-god';
+      const warnBar = document.createElement('div');
+      warnBar.className = 'god-bar';
+      const warnMsg = document.createElement('span');
+      warnMsg.className = 'god-meta';
+      warnMsg.style.color = '#fbbf24';
+      warnMsg.textContent = '⚠️ Blok JSON GoD tidak valid (gagal parse) — eksekusi dinonaktifkan';
+      warnBar.appendChild(warnMsg);
+      pre.insertAdjacentElement('afterend', warnBar);
+      return;
     }
 
     pre.dataset.godAttached = godPayload ? 'agent' : 'bash';

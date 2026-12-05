@@ -113,6 +113,12 @@ async function runSingleAction(action, cfg, signal) {
   if (type === 'jobs_kill') {
     return { type, ...(await callCompanion('/jobs/kill', 'POST', { jobId: action.jobId }, null, signal)) };
   }
+  if (type === 'fs_undo') {
+    const payload = Array.isArray(action.backupIds)
+      ? { backupIds: action.backupIds }
+      : { backupId: action.backupId };
+    return { type, ...(await callCompanion('/fs/undo', 'POST', payload, null, signal)) };
+  }
   throw new Error(`Tipe aksi tidak dikenal: ${type}`);
 }
 
@@ -184,6 +190,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           ...(msg.options || {}),
         };
         return sendResponse({ ok: true, data: await callCompanion('/screenshot', 'POST', payload) });
+      }
+
+      if (msg.type === 'UNDO_BACKUP') {
+        const payload = Array.isArray(msg.backupIds)
+          ? { backupIds: msg.backupIds }
+          : { backupId: msg.backupId };
+        return sendResponse({ ok: true, data: await callCompanion('/fs/undo', 'POST', payload) });
       }
 
       if (msg.type === 'RUN_ACTIONS') {
