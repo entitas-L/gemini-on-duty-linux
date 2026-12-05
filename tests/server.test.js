@@ -196,4 +196,31 @@ describe('companion/server.js smoke tests', () => {
     const doubleUndo = await req('/fs/undo', { method: 'POST', body: { backupId: wNew.data.backupId } });
     assert.equal(doubleUndo.status, 400);
   });
+
+  it('tracks live exec output via GET /exec/live and clears finished jobs via POST /jobs/clear', async () => {
+    const execPromise = req('/execute', {
+      method: 'POST',
+      body: { command: 'echo live-step-1; sleep 0.6; echo live-step-2', cwd: '~' },
+    });
+
+    let observedLine = '';
+    for (let i = 0; i < 15; i++) {
+      await new Promise((r) => setTimeout(r, 60));
+      const live = await req('/exec/live');
+      if (live.status === 200 && live.data.execs.length > 0 && live.data.execs[0].lastLine) {
+        observedLine = live.data.execs[0].lastLine;
+        break;
+      }
+    }
+    assert.match(observedLine, /live-step-1/);
+
+    const done = await execPromise;
+    assert.equal(done.status, 200);
+    assert.equal(done.data.ok, true);
+
+    const cleared = await req('/jobs/clear', { method: 'POST', body: {} });
+    assert.equal(cleared.status, 200);
+    assert.equal(cleared.data.ok, true);
+    assert.ok(cleared.data.cleared >= 1);
+  });
 });

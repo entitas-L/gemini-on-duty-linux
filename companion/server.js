@@ -22,6 +22,7 @@ const MAX_BACKUPS = 25;
 const MAX_BACKUP_BYTES = 10 * 1024 * 1024;
 const MAX_BACKUP_DIR_ENTRIES = 200;
 const jobs = new Map();
+const liveExecs = new Map();
 const activeProcs = new Set();
 const fsBackups = [];
 
@@ -199,6 +200,14 @@ function log(...args) {
   console.log(`[${ts}]`, ...args);
 }
 
+function extractLastLine(text) {
+  const clean = String(text || '')
+    .replace(/\u001b\[[0-9;]*[a-zA-Z]/g, '')
+    .replace(/\r/g, '\n');
+  const lines = clean.split('\n').map((l) => l.trim()).filter(Boolean);
+  return lines.length > 0 ? lines[lines.length - 1].slice(0, 160) : '';
+}
+
 function killProcessGroup(pid, signal = 'SIGKILL') {
   if (!pid) return false;
   try {
@@ -278,8 +287,19 @@ function runCommand(command, cwd = os.homedir(), timeoutMs = DEFAULT_TIMEOUT_MS,
       env: baseEnv(),
     });
 
+    const execId = crypto.randomBytes(3).toString('hex');
     const entry = { child, aborted: false };
+    const live = {
+      execId,
+      pid: child.pid,
+      command,
+      cwd: workdir,
+      startedAt: new Date().toISOString(),
+      lastLine: '',
+      tail: '',
+    };
     activeProcs.add(entry);
+    liveExecs.set(execId, live);
 
     let stdout = '';
     let stderr = '';
@@ -287,11 +307,15 @@ function runCommand(command, cwd = os.homedir(), timeoutMs = DEFAULT_TIMEOUT_MS,
     let timedOut = false;
 
     const append = (current, chunk) => {
+      const str = chunk.toString('utf8');
+      live.tail = (live.tail + str).slice(-2000);
+      const ll = extractLastLine(str);
+      if (ll) live.lastLine = ll;
       if (Buffer.byteLength(current) >= MAX_OUTPUT_BYTES) {
         truncated = true;
         return current;
       }
-      return current + chunk.toString('utf8');
+      return current + str;
     };
 
     child.stdout.on('data', (d) => { stdout = append(stdout, d); });
@@ -305,6 +329,7 @@ function runCommand(command, cwd = os.homedir(), timeoutMs = DEFAULT_TIMEOUT_MS,
 
     const finish = (res) => {
       activeProcs.delete(entry);
+      liveExecs.delete(execId);
       if (timer) clearTimeout(timer);
       resolve(res);
     };
@@ -888,8 +913,10 @@ const server = http.createServer(async (req, res) => {
       shell: SHELL_BIN,
       display: IS_WAYLAND ? WAYLAND_DISPLAY : X11_DISPLAY,
       activeProcs: activeProcs.size,
+      runningJobs: [...jobs.values()].filter((j) => j.running).length,
       capabilities: {
         shell: true,
+        liveExec: true,
         fs: true,
         fsUndo: true,
         gui: IS_WAYLAND ? hasCommand('ydotool') : hasCommand('xdotool'),
@@ -969,6 +996,11 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, jobs: list }, origin);
     }
 
+    if (req.method === 'GET' && req.url === '/exec/live') {
+      const runningJobs = [...jobs.values()].filter((j) => j.running).length;
+      return sendJson(res, 200, { ok: true, execs: [...liveExecs.values()], runningJobs }, origin);
+    }
+
     if (req.method === 'POST' && req.url === '/jobs/kill') {
       const { jobId } = await readBody(req);
       const job = jobs.get(jobId);
@@ -976,6 +1008,18 @@ const server = http.createServer(async (req, res) => {
       killProcessGroup(job.pid, 'SIGTERM');
       job.running = false;
       return sendJson(res, 200, { ok: true, killed: jobId }, origin);
+    }
+
+    if (req.method === 'POST' && req.url === '/jobs/clear') {
+      let cleared = 0;
+      for (const [id, job] of jobs.entries()) {
+        if (!job.running) {
+          try { fs.unlinkSync(job.logFile); } catch {}
+          jobs.delete(id);
+          cleared += 1;
+        }
+      }
+      return sendJson(res, 200, { ok: true, cleared }, origin);
     }
 
     return sendJson(res, 404, { error: 'Endpoint tidak ditemukan' }, origin);
