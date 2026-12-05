@@ -1,6 +1,6 @@
 {
   "name": "gemini-on-duty-linux",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "Zero-dependency Linux (X11) local companion and browser extension bridge for Gemini Web",
   "type": "module",
   "scripts": {
