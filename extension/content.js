@@ -8,6 +8,7 @@
   let busy = false;
   let abortEpoch = 0;
   let lastEscAt = 0;
+  let activeAbortCallback = null;
   const EXEC_STORAGE_KEY = 'god_executed_hashes_v2';
   const executedHashes = new Set(
     (() => {
@@ -403,6 +404,11 @@
     busy = false;
     autoPilot = false;
     autoSteps = 0;
+    if (activeAbortCallback) {
+      const cb = activeAbortCallback;
+      activeAbortCallback = null;
+      cb();
+    }
     document.querySelectorAll('.god-guard').forEach((el) => el.remove());
     setGuardTitle(false, true);
     refreshHud(`🛑 ${source}...`);
@@ -540,6 +546,22 @@
     hud.append(fullContent, collapsedContent);
     document.body.appendChild(hud);
 
+    const clampHudToViewport = () => {
+      if (!hud.style.left && !hud.style.top) return;
+      const maxLeft = Math.max(0, window.innerWidth - hud.offsetWidth);
+      const maxTop = Math.max(0, window.innerHeight - hud.offsetHeight);
+      if (hud.style.left && hud.style.left !== 'auto') {
+        const left = parseFloat(hud.style.left);
+        if (Number.isFinite(left)) hud.style.left = `${Math.max(0, Math.min(maxLeft, left))}px`;
+      }
+      if (hud.style.top && hud.style.top !== 'auto') {
+        const top = parseFloat(hud.style.top);
+        if (Number.isFinite(top)) hud.style.top = `${Math.max(0, Math.min(maxTop, top))}px`;
+      }
+    };
+    requestAnimationFrame(clampHudToViewport);
+    window.addEventListener('resize', clampHudToViewport);
+
     const updateHud = (note = '') => {
       const activeStatus = autoPilot
         ? `⚡ (${autoSteps}/${maxAutoSteps})`
@@ -633,19 +655,31 @@
     busy = true;
     refreshHud('Menjalankan...');
 
+    let settled = false;
+    const finish = (out) => {
+      if (settled) return;
+      settled = true;
+      activeAbortCallback = null;
+      onDone?.(out);
+    };
+    activeAbortCallback = () => finish({ ok: false, aborted: true, error: 'Dihentikan pengguna' });
+
     safeSendMessage({ type: 'RUN_ACTIONS', actions: payload.actions }, async (res) => {
-      if (myEpoch !== abortEpoch) return;
+      if (myEpoch !== abortEpoch) {
+        finish({ ok: false, aborted: true, error: 'Dihentikan pengguna' });
+        return;
+      }
       busy = false;
       refreshHud('');
 
       if (!res?.ok) {
-        onDone?.({ ok: false, aborted: Boolean(res?.aborted), error: res?.error || 'Tidak ada respons' });
+        finish({ ok: false, aborted: Boolean(res?.aborted), error: res?.error || 'Tidak ada respons' });
         return;
       }
 
       const { results, screenshotBase64, screenshotMime } = res.data;
       const summary = `[GOD_RESULT]\n\`\`\`json\n${JSON.stringify(results, null, 2)}\n\`\`\``;
-      onDone?.({ ok: true, results, screenshotBase64, screenshotMime, summary });
+      finish({ ok: true, results, screenshotBase64, screenshotMime, summary });
 
       if (autoSend) {
         if (screenshotBase64) {
