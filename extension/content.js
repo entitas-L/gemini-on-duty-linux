@@ -10,6 +10,32 @@
   let lastEscAt = 0;
   let activeAbortCallback = null;
   const EXEC_STORAGE_KEY = 'god_executed_hashes_v2';
+  const HISTORY_STORAGE_KEY = 'god_action_history_v1';
+  const MAX_HISTORY_ITEMS = 15;
+  let actionHistory = (() => {
+    try {
+      const raw = sessionStorage.getItem(HISTORY_STORAGE_KEY);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  })();
+
+  function recordHistory(label, status, detail = '') {
+    const time = new Date().toTimeString().slice(0, 8);
+    actionHistory.unshift({ time, label, status, detail: String(detail || '').slice(0, 120) });
+    if (actionHistory.length > MAX_HISTORY_ITEMS) actionHistory = actionHistory.slice(0, MAX_HISTORY_ITEMS);
+    try {
+      sessionStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(actionHistory));
+    } catch {}
+    document.getElementById(HUD_ID)?._renderHistory?.();
+  }
+
+  function summarizeActions(actions) {
+    if (!Array.isArray(actions) || actions.length === 0) return 'agent';
+    const names = actions.slice(0, 3).map((a) => (a.action ? `${a.type}:${a.action}` : a.type));
+    return actions.length > 3 ? `${names.join(', ')} +${actions.length - 3}` : names.join(', ');
+  }
   const executedHashes = new Set(
     (() => {
       try {
@@ -154,6 +180,31 @@
       #${HUD_ID}.minimized .god-hud-full-content { display: none; }
       #${HUD_ID}.minimized .god-hud-collapsed-content { display: flex; }
       #${HUD_ID}.minimized { padding: 4px 8px; border-radius: 20px; }
+      .god-history-popover {
+        position: fixed; right: 16px; bottom: 60px; z-index: 99999;
+        width: 310px; max-height: 280px; display: none; flex-direction: column;
+        border-radius: 10px; background: rgba(17, 17, 20, 0.96);
+        border: 1px solid #2e2e36; backdrop-filter: blur(8px);
+        font-family: system-ui, -apple-system, sans-serif; font-size: 11.5px; color: #e4e4e7;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); overflow: hidden;
+      }
+      .god-history-popover.open { display: flex; }
+      .god-history-head {
+        display: flex; align-items: center; justify-content: space-between;
+        padding: 7px 10px; border-bottom: 1px solid #27272a; font-weight: 600;
+      }
+      .god-history-list { overflow-y: auto; padding: 6px 8px; display: flex; flex-direction: column; gap: 5px; }
+      .god-history-item {
+        padding: 5px 7px; border-radius: 6px; background: #18181b; border: 1px solid #27272a;
+        display: flex; flex-direction: column; gap: 2px;
+      }
+      .god-history-row { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+      .god-history-label { font-family: ui-monospace, monospace; font-size: 11px; color: #f4f4f5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .god-history-time { color: #71717a; font-size: 10px; flex-shrink: 0; }
+      .god-history-detail { color: #a1a1aa; font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .god-history-item.ok { border-left: 3px solid #22c55e; }
+      .god-history-item.err { border-left: 3px solid #ef4444; }
+      .god-history-item.abort { border-left: 3px solid #f59e0b; }
     `;
     document.head.appendChild(style);
   }
@@ -510,6 +561,12 @@
     stopBtn.title = 'Kill Switch: hentikan proses & matikan Auto-Pilot (atau tekan Esc 2x)';
     stopBtn.textContent = '🛑 STOP';
 
+    const histBtn = document.createElement('button');
+    histBtn.type = 'button';
+    histBtn.className = 'god-btn';
+    histBtn.textContent = '📜';
+    histBtn.title = 'Riwayat Aksi (15 terakhir)';
+
     const noteEl = document.createElement('span');
     noteEl.className = 'god-meta';
     noteEl.style.display = 'none';
@@ -520,12 +577,80 @@
     minimizeBtn.textContent = '_';
     minimizeBtn.title = 'Sembunyikan HUD';
 
+    const histPopover = document.createElement('div');
+    histPopover.className = 'god-history-popover';
+    const histHead = document.createElement('div');
+    histHead.className = 'god-history-head';
+    const histTitle = document.createElement('span');
+    histTitle.textContent = '📜 Riwayat Aksi';
+    const histClear = document.createElement('button');
+    histClear.type = 'button';
+    histClear.className = 'god-btn';
+    histClear.style.padding = '2px 7px';
+    histClear.style.fontSize = '10.5px';
+    histClear.textContent = 'Clear';
+    histHead.append(histTitle, histClear);
+    const histList = document.createElement('div');
+    histList.className = 'god-history-list';
+    histPopover.append(histHead, histList);
+    document.body.appendChild(histPopover);
+
+    const renderHistory = () => {
+      histList.innerHTML = '';
+      if (actionHistory.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'god-meta';
+        empty.style.padding = '8px 4px';
+        empty.textContent = 'Belum ada aksi di sesi ini.';
+        histList.appendChild(empty);
+        return;
+      }
+      for (const item of actionHistory) {
+        const row = document.createElement('div');
+        row.className = `god-history-item ${item.status}`;
+        const top = document.createElement('div');
+        top.className = 'god-history-row';
+        const lbl = document.createElement('span');
+        lbl.className = 'god-history-label';
+        lbl.textContent = `${item.status === 'ok' ? '✔' : item.status === 'abort' ? '🛑' : '✖'} ${item.label}`;
+        const tm = document.createElement('span');
+        tm.className = 'god-history-time';
+        tm.textContent = item.time;
+        top.append(lbl, tm);
+        row.appendChild(top);
+        if (item.detail) {
+          const det = document.createElement('div');
+          det.className = 'god-history-detail';
+          det.textContent = item.detail;
+          row.appendChild(det);
+        }
+        histList.appendChild(row);
+      }
+    };
+    renderHistory();
+    hud._renderHistory = renderHistory;
+
+    histBtn.addEventListener('click', () => {
+      const rect = hud.getBoundingClientRect();
+      histPopover.style.right = `${Math.max(12, window.innerWidth - rect.right)}px`;
+      histPopover.style.bottom = `${Math.max(12, window.innerHeight - rect.top + 8)}px`;
+      histPopover.classList.toggle('open');
+      renderHistory();
+    });
+
+    histClear.addEventListener('click', () => {
+      actionHistory = [];
+      try { sessionStorage.removeItem(HISTORY_STORAGE_KEY); } catch {}
+      renderHistory();
+    });
+
     minimizeBtn.addEventListener('click', () => {
+      histPopover.classList.remove('open');
       hud.classList.add('minimized');
       localStorage.setItem('god_hud_minimized', 'true');
     });
 
-    fullContent.append(dragHandle, shotBtn, modeBtn, stopBtn, noteEl, minimizeBtn);
+    fullContent.append(dragHandle, shotBtn, modeBtn, histBtn, stopBtn, noteEl, minimizeBtn);
 
     // Collapsed/Minimized View
     const collapsedContent = document.createElement('div');
@@ -587,8 +712,10 @@
         shotBtn.disabled = false;
         shotBtn.textContent = '📸 Screen';
         if (res?.ok && res.data?.base64) {
+          recordHistory('screenshot', 'ok', `${Math.round((res.data.bytes || 0) / 1024)} KB`);
           await attachScreenshotToGemini(res.data.base64, res.data.mime);
         } else {
+          recordHistory('screenshot', 'err', res?.error || 'Server offline');
           alert(`Screenshot gagal: ${res?.error || 'Server offline'}`);
         }
       });
@@ -655,11 +782,19 @@
     busy = true;
     refreshHud('Menjalankan...');
 
+    const histLabel = summarizeActions(payload.actions);
     let settled = false;
     const finish = (out) => {
       if (settled) return;
       settled = true;
       activeAbortCallback = null;
+      if (out.ok) {
+        recordHistory(histLabel, 'ok', `${payload.actions.length} aksi selesai`);
+      } else if (out.aborted) {
+        recordHistory(histLabel, 'abort', out.error || 'Dihentikan');
+      } else {
+        recordHistory(histLabel, 'err', out.error || 'Gagal');
+      }
       onDone?.(out);
     };
     activeAbortCallback = () => finish({ ok: false, aborted: true, error: 'Dihentikan pengguna' });
@@ -873,6 +1008,7 @@ function attachToCodeBlock(pre) {
           allowBtn.disabled = false;
           allowBtn.textContent = 'Allow & Run';
           if (!res?.ok) {
+            recordHistory('exec (manual)', 'err', res?.error || command.split('\n')[0]);
             const errPre = document.createElement('pre');
             errPre.className = 'god-out';
             errPre.style.color = '#f87171';
@@ -881,6 +1017,7 @@ function attachToCodeBlock(pre) {
             return;
           }
           const { exitCode, stdout, stderr, timedOut, truncated } = res.data;
+          recordHistory('exec (manual)', exitCode === 0 ? 'ok' : 'err', `exit=${exitCode} · ${command.split('\n')[0]}`);
           const combined = [
             stdout ? stdout.trimEnd() : '',
             stderr ? `[stderr]\n${stderr.trimEnd()}` : '',
