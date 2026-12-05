@@ -35,7 +35,7 @@
     { re: /\brm\s+[^\n]*(-[a-zA-Z]*[rf]|--recursive|--force|--no-preserve-root)|\b(shred|wipefs)\b/, label: 'Hapus paksa file/folder (rm -rf / shred)' },
     { re: /\b(mkfs(\.\w+)?|fdisk|parted|cfdisk|dd|mount|umount)\b|>\s*\/dev\//, label: 'Operasi disk/partisi/device' },
     { re: /\b(shutdown|reboot|poweroff|halt|systemctl|killall|pkill)\b/, label: 'Kontrol sistem/service/kill proses' },
-    { re: /\b(pacman|paru|yay)\b/, label: 'Manajemen paket sistem (pacman/AUR)' },
+    { re: /\b(pacman|paru|yay|apt|apt-get|dpkg|dnf|yum|zypper|apk|flatpak|snap)\b/, label: 'Manajemen paket sistem (pacman/apt/dnf/dll)' },
     { re: /\b(chmod|chown)\s+[^\n]*-R\b/, label: 'Ubah izin/kepemilikan rekursif' },
     { re: /\|\s*(ba|z|fi)?sh\b/, label: 'Eksekusi skrip via pipe ke shell' },
   ];
