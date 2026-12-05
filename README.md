@@ -11,7 +11,7 @@ An unofficial Linux (X11 & Wayland) local companion and Chromium Manifest V3 ext
 - **Direct File System API:** `read`, `write`, `append`, `patch`, `list`, `stat`, `search`, and `delete` local files cleanly without shell escaping issues.
 - **Clipboard API (`/clipboard`):** Read and write the system clipboard (`xclip` or `xsel` on X11, `wl-clipboard` on Wayland) directly from agent actions.
 - **GUI & Desktop Vision (All-Linux X11 & Wayland):** Control mouse, keyboard, and windows (`xdotool` / `wmctrl` on X11, `ydotool` on Wayland), capture configurable `JPG` or `PNG` desktop screenshots with automatic multi-compositor fallback (`maim` → `scrot` → `import` on X11; `grim` → `spectacle` → `gnome-screenshot` on Wayland), and attach them directly into the Gemini Web chat input.
-- **Draggable HUD & Popup Settings:** Reposition or minimize the floating browser HUD (persisted in `localStorage`), configure `Max Auto Steps` (`1–50`), default screenshot format (`JPG`/`PNG`), and JPEG quality (`1–10`) live from the extension popup, and recover cleanly with a one-click `🔄 Reload tab` button if the extension is reloaded.
+- **Draggable HUD, Action History & Popup Settings:** Reposition or minimize the floating browser HUD (persisted in `localStorage`), inspect the last 15 actions directly via the `📜` Action History popover, configure `Max Auto Steps` (`1–50`), default screenshot format (`JPG`/`PNG`), JPEG quality (`1–10`), and **Custom Guard Rules** (extra block patterns + allowlist) live from the extension popup, and recover cleanly with a one-click `🔄 Reload tab` button if the extension is reloaded.
 - **3-Layer Safety Guard:**
   1. **Hybrid Auto-Pilot Guard:** Automatically pauses, prefixes the browser tab title with `[⚠️ Butuh Izin] `, and asks for explicit confirmation on risky actions (`sudo`, `rm -rf`, `pacman`/`apt`/`dnf`/`zypper`/`apk`/`flatpak`/`snap`, `systemctl`, `fs:delete`, writes outside `$HOME`, or sensitive dotfiles).
   2. **Hard Kill Switch:** Click **STOP** in the browser HUD or press `Esc` twice quickly to abort queued actions, dismiss active Guard prompts, and `SIGKILL` active companion process groups.
@@ -96,11 +96,12 @@ Bind a global shortcut (for example `Ctrl+Alt+K` or `Super+Escape`) in your desk
 
 - **Manual Shell Blocks:** Click **Run on Linux** below any code block in Gemini Web to review/edit and run it.
 - **Agent Mode (JSON Actions):** Paste the prompt template in [`docs/GEM_PROMPT.md`](docs/GEM_PROMPT.md) into a Gemini Gem or new chat so Gemini emits structured `{"god": true, "actions": [...]}` blocks.
-- **Popup Settings:** Click the extension icon to configure **Max Auto Steps** (`1–50`), default **Screenshot Format** (`JPG` / `PNG`), and **JPEG Quality** (`1–10`)—changes sync immediately to active Gemini tabs.
+- **Popup Settings:** Click the extension icon to configure **Max Auto Steps** (`1–50`), default **Screenshot Format** (`JPG` / `PNG`), **JPEG Quality** (`1–10`), and **Custom Guard Rules** (extra pause patterns and allowlist, one per line, supporting plain text or `/regex/i`)—changes sync immediately to active Gemini tabs.
 - **HUD Controls (floating overlay on Gemini Web):**
   - `⋮⋮` — Drag handle to reposition the HUD anywhere on screen (saved in `localStorage`).
   - `Screen` — Captures your desktop using your popup's default format/quality (`JPG` or `PNG`) and attaches it to the chat box.
   - `Manual` / `Hybrid` — Toggles guarded auto-execution and shows live step progress.
+  - `📜` — Opens the Action History popover showing the last 15 actions with timestamps and status (`✔` / `✖` / `🛑`).
   - `STOP` — Immediately aborts running tasks, kills child processes, and dismisses active Guard prompts.
   - `_` — Minimizes the HUD into a compact status pill (click the pill to expand).
 
