@@ -158,4 +158,42 @@ describe('companion/server.js smoke tests', () => {
     assert.equal(kill.status, 200);
     assert.equal(kill.data.ok, true);
   });
+
+  it('auto-backups FS mutations and restores via POST /fs/undo', async () => {
+    const filePath = '~/undo-demo/note.txt';
+
+    const wNew = await req('/fs', { method: 'POST', body: { action: 'write', path: filePath, content: 'v1' } });
+    assert.equal(wNew.status, 200);
+    assert.ok(wNew.data.backupId);
+
+    const p1 = await req('/fs', { method: 'POST', body: { action: 'patch', path: filePath, oldText: 'v1', newText: 'v2' } });
+    assert.equal(p1.status, 200);
+    assert.ok(p1.data.backupId);
+
+    const del = await req('/fs', { method: 'POST', body: { action: 'delete', path: '~/undo-demo', recursive: true } });
+    assert.equal(del.status, 200);
+    assert.ok(del.data.backupId);
+
+    const list = await req('/fs/backups');
+    assert.equal(list.status, 200);
+    assert.ok(list.data.backups.length >= 3);
+
+    const undoBatch = await req('/fs/undo', {
+      method: 'POST',
+      body: { backupIds: [p1.data.backupId, del.data.backupId] },
+    });
+    assert.equal(undoBatch.status, 200);
+    assert.equal(undoBatch.data.count, 2);
+
+    const rAfterBatch = await req('/fs', { method: 'POST', body: { action: 'read', path: filePath } });
+    assert.equal(rAfterBatch.data.content, 'v1');
+
+    const undoCreate = await req('/fs/undo', { method: 'POST', body: { backupId: wNew.data.backupId } });
+    assert.equal(undoCreate.status, 200);
+    const stAfterCreateUndo = await req('/fs', { method: 'POST', body: { action: 'stat', path: filePath } });
+    assert.equal(stAfterCreateUndo.data.exists, false);
+
+    const doubleUndo = await req('/fs/undo', { method: 'POST', body: { backupId: wNew.data.backupId } });
+    assert.equal(doubleUndo.status, 400);
+  });
 });

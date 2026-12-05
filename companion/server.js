@@ -17,8 +17,21 @@ const DISPLAY_SERVER = IS_WAYLAND ? 'wayland' : 'x11';
 
 const CONFIG_DIR = path.join(os.homedir(), '.config', 'gemini-on-duty');
 const TOKEN_FILE = path.join(CONFIG_DIR, 'token');
+const BACKUP_DIR = path.join(CONFIG_DIR, 'backups');
+const MAX_BACKUPS = 25;
+const MAX_BACKUP_BYTES = 10 * 1024 * 1024;
+const MAX_BACKUP_DIR_ENTRIES = 200;
 const jobs = new Map();
 const activeProcs = new Set();
+const fsBackups = [];
+
+function initBackupDir() {
+  try {
+    fs.rmSync(BACKUP_DIR, { recursive: true, force: true });
+    fs.mkdirSync(BACKUP_DIR, { recursive: true, mode: 0o700 });
+  } catch {}
+}
+initBackupDir();
 
 function loadOrCreateToken(rotate = false) {
   fs.mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
@@ -314,7 +327,117 @@ function runCommand(command, cwd = os.homedir(), timeoutMs = DEFAULT_TIMEOUT_MS,
   });
 }
 
-// --- 2. FILE SYSTEM API ---
+// --- 2. FILE SYSTEM API & AUTO-BACKUP ---
+function measureDirForBackup(dirPath, state = { entries: 0, bytes: 0 }) {
+  let list;
+  try { list = fs.readdirSync(dirPath, { withFileTypes: true }); } catch { return false; }
+  for (const item of list) {
+    state.entries += 1;
+    if (state.entries > MAX_BACKUP_DIR_ENTRIES) return false;
+    const full = path.join(dirPath, item.name);
+    if (item.isSymbolicLink()) return false;
+    if (item.isDirectory()) {
+      if (!measureDirForBackup(full, state)) return false;
+    } else if (item.isFile()) {
+      let st;
+      try { st = fs.statSync(full); } catch { return false; }
+      state.bytes += st.size;
+      if (state.bytes > MAX_BACKUP_BYTES) return false;
+    }
+  }
+  return true;
+}
+
+function createFsBackup(target, action) {
+  try {
+    fs.mkdirSync(BACKUP_DIR, { recursive: true, mode: 0o700 });
+    const id = crypto.randomBytes(4).toString('hex');
+    const exists = fs.existsSync(target);
+    let kind = 'none';
+    let backupPath = null;
+
+    if (exists) {
+      const st = fs.lstatSync(target);
+      if (st.isFile()) {
+        if (st.size > MAX_BACKUP_BYTES) return null;
+        kind = 'file';
+        backupPath = path.join(BACKUP_DIR, id);
+        fs.copyFileSync(target, backupPath);
+      } else if (st.isDirectory()) {
+        if (!measureDirForBackup(target)) return null;
+        kind = 'dir';
+        backupPath = path.join(BACKUP_DIR, id);
+        fs.cpSync(target, backupPath, { recursive: true });
+      } else {
+        return null;
+      }
+    }
+
+    fsBackups.unshift({
+      id,
+      action,
+      path: target,
+      existed: exists,
+      kind,
+      backupPath,
+      createdAt: new Date().toISOString(),
+      restored: false,
+    });
+
+    while (fsBackups.length > MAX_BACKUPS) {
+      const evicted = fsBackups.pop();
+      if (evicted?.backupPath) {
+        try { fs.rmSync(evicted.backupPath, { recursive: true, force: true }); } catch {}
+      }
+    }
+    return id;
+  } catch {
+    return null;
+  }
+}
+
+function restoreSingleBackup(backupId) {
+  const id = String(backupId || '').trim();
+  if (!id) throw new Error('Field backupId wajib diisi');
+  const rec = fsBackups.find((b) => b.id === id);
+  if (!rec) throw new Error(`Backup '${id}' tidak ditemukan atau sudah kedaluwarsa`);
+  if (rec.restored) throw new Error(`Backup '${id}' sudah pernah di-undo`);
+
+  if (!rec.existed) {
+    fs.rmSync(rec.path, { recursive: true, force: true });
+  } else if (rec.kind === 'file') {
+    if (!rec.backupPath || !fs.existsSync(rec.backupPath)) {
+      throw new Error(`File backup '${id}' hilang dari disk`);
+    }
+    fs.mkdirSync(path.dirname(rec.path), { recursive: true });
+    fs.copyFileSync(rec.backupPath, rec.path);
+  } else if (rec.kind === 'dir') {
+    if (!rec.backupPath || !fs.existsSync(rec.backupPath)) {
+      throw new Error(`Folder backup '${id}' hilang dari disk`);
+    }
+    fs.mkdirSync(path.dirname(rec.path), { recursive: true });
+    fs.rmSync(rec.path, { recursive: true, force: true });
+    fs.cpSync(rec.backupPath, rec.path, { recursive: true });
+  }
+
+  rec.restored = true;
+  rec.restoredAt = new Date().toISOString();
+  return { id: rec.id, path: rec.path, action: rec.action, existed: rec.existed, kind: rec.kind };
+}
+
+function handleFsUndo(body = {}) {
+  if (Array.isArray(body.backupIds) && body.backupIds.length > 0) {
+    const ordered = [...body.backupIds].reverse();
+    const restored = [];
+    for (const id of ordered) {
+      restored.push(restoreSingleBackup(id));
+    }
+    return { ok: true, count: restored.length, restored };
+  }
+  const single = restoreSingleBackup(body.backupId);
+  return { ok: true, count: 1, restored: [single], ...single };
+}
+
 function handleFs(body) {
   const { action } = body;
   if (!body.path || typeof body.path !== 'string' || !body.path.trim()) {
@@ -331,15 +454,17 @@ function handleFs(body) {
   }
 
   if (action === 'write') {
+    const backupId = createFsBackup(target, 'write');
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, String(body.content ?? ''), 'utf8');
-    return { ok: true, path: target, bytes: Buffer.byteLength(String(body.content ?? '')) };
+    return { ok: true, path: target, bytes: Buffer.byteLength(String(body.content ?? '')), ...(backupId ? { backupId } : {}) };
   }
 
   if (action === 'append') {
+    const backupId = createFsBackup(target, 'append');
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.appendFileSync(target, String(body.content ?? ''), 'utf8');
-    return { ok: true, path: target };
+    return { ok: true, path: target, ...(backupId ? { backupId } : {}) };
   }
 
   if (action === 'patch') {
@@ -347,9 +472,10 @@ function handleFs(body) {
     const oldText = String(body.oldText ?? '');
     const newText = String(body.newText ?? '');
     if (!oldText || !current.includes(oldText)) throw new Error('oldText tidak ditemukan di file target');
+    const backupId = createFsBackup(target, 'patch');
     const updated = body.replaceAll ? current.replaceAll(oldText, () => newText) : current.replace(oldText, () => newText);
     fs.writeFileSync(target, updated, 'utf8');
-    return { ok: true, path: target };
+    return { ok: true, path: target, ...(backupId ? { backupId } : {}) };
   }
 
   if (action === 'list') {
@@ -364,8 +490,9 @@ function handleFs(body) {
     if (target === '/' || target === os.homedir()) {
       throw new Error('Menghapus root (/) atau $HOME diblokir demi keamanan');
     }
+    const backupId = fs.existsSync(target) ? createFsBackup(target, 'delete') : null;
     fs.rmSync(target, { recursive: Boolean(body.recursive), force: true });
-    return { ok: true, deleted: target };
+    return { ok: true, deleted: target, ...(backupId ? { backupId } : {}) };
   }
 
   if (action === 'stat') {
@@ -764,6 +891,7 @@ const server = http.createServer(async (req, res) => {
       capabilities: {
         shell: true,
         fs: true,
+        fsUndo: true,
         gui: IS_WAYLAND ? hasCommand('ydotool') : hasCommand('xdotool'),
         screenshot: Boolean(detectScreenshotTool()),
         screenshotTool: detectScreenshotTool(),
@@ -801,6 +929,17 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       log(`[FS:${body.action}] ${body.path}`);
       return sendJson(res, 200, handleFs(body), origin);
+    }
+
+    if (req.method === 'GET' && req.url === '/fs/backups') {
+      const list = fsBackups.map(({ backupPath, ...rest }) => rest);
+      return sendJson(res, 200, { ok: true, backups: list }, origin);
+    }
+
+    if (req.method === 'POST' && req.url === '/fs/undo') {
+      const body = await readBody(req);
+      log(`[FS:UNDO]`, JSON.stringify(body));
+      return sendJson(res, 200, handleFsUndo(body), origin);
     }
 
     if (req.method === 'POST' && req.url === '/gui') {
