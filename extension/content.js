@@ -131,7 +131,25 @@
         border: 1px solid #2e2e36; backdrop-filter: blur(8px);
         font-family: system-ui, -apple-system, sans-serif; font-size: 11.5px; color: #e4e4e7;
         box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+        user-select: none;
+        transition: opacity 0.15s ease;
       }
+      .god-hud-drag {
+        cursor: move; display: flex; align-items: center; padding: 0 4px 0 2px;
+        color: #71717a; font-weight: bold; font-size: 14px;
+      }
+      .god-hud-drag:hover { color: #a1a1aa; }
+      .god-hud-minimize-btn {
+        background: none; border: none; color: #71717a; cursor: pointer;
+        font-size: 12px; padding: 2px 6px; border-radius: 4px; display: flex; align-items: center;
+      }
+      .god-hud-minimize-btn:hover { background: #27272a; color: #e4e4e7; }
+      .god-hud-collapsed-content {
+        display: none; align-items: center; gap: 6px; font-weight: bold; cursor: pointer;
+      }
+      #${HUD_ID}.minimized .god-hud-full-content { display: none; }
+      #${HUD_ID}.minimized .god-hud-collapsed-content { display: flex; }
+      #${HUD_ID}.minimized { padding: 4px 8px; border-radius: 20px; }
     `;
     document.head.appendChild(style);
   }
@@ -381,6 +399,80 @@
     const hud = document.createElement('div');
     hud.id = HUD_ID;
 
+    // Restore position
+    const savedPos = localStorage.getItem('god_hud_pos');
+    if (savedPos) {
+      try {
+        const { left, top, right, bottom } = JSON.parse(savedPos);
+        if (left !== undefined) hud.style.left = left;
+        if (top !== undefined) hud.style.top = top;
+        if (right !== undefined) hud.style.right = right;
+        if (bottom !== undefined) hud.style.bottom = bottom;
+        if (left !== undefined || top !== undefined) {
+          hud.style.right = 'auto';
+          hud.style.bottom = 'auto';
+        }
+      } catch {}
+    }
+
+    // Restore minimized state
+    const isMinimized = localStorage.getItem('god_hud_minimized') === 'true';
+    if (isMinimized) {
+      hud.classList.add('minimized');
+    }
+
+    // Drag functionality
+    const dragHandle = document.createElement('div');
+    dragHandle.className = 'god-hud-drag';
+    dragHandle.textContent = '⋮⋮';
+    dragHandle.title = 'Geser HUD';
+
+    let isDragging = false;
+    let startX, startY, startLeft, startTop;
+
+    dragHandle.addEventListener('mousedown', (e) => {
+      isDragging = true;
+      startX = e.clientX;
+      startY = e.clientY;
+      const rect = hud.getBoundingClientRect();
+      startLeft = rect.left;
+      startTop = rect.top;
+      hud.style.left = `${startLeft}px`;
+      hud.style.top = `${startTop}px`;
+      hud.style.right = 'auto';
+      hud.style.bottom = 'auto';
+      document.addEventListener('mousemove', onMouseMove);
+      document.addEventListener('mouseup', onMouseUp);
+      e.preventDefault();
+    });
+
+    function onMouseMove(e) {
+      if (!isDragging) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      const newLeft = Math.max(0, Math.min(window.innerWidth - hud.offsetWidth, startLeft + dx));
+      const newTop = Math.max(0, Math.min(window.innerHeight - hud.offsetHeight, startTop + dy));
+      hud.style.left = `${newLeft}px`;
+      hud.style.top = `${newTop}px`;
+    }
+
+    function onMouseUp() {
+      if (!isDragging) return;
+      isDragging = false;
+      document.removeEventListener('mousemove', onMouseMove);
+      document.removeEventListener('mouseup', onMouseUp);
+      localStorage.setItem('god_hud_pos', JSON.stringify({
+        left: hud.style.left,
+        top: hud.style.top
+      }));
+    }
+
+    const fullContent = document.createElement('div');
+    fullContent.className = 'god-hud-full-content';
+    fullContent.style.display = 'flex';
+    fullContent.style.alignItems = 'center';
+    fullContent.style.gap = '6px';
+
     const shotBtn = document.createElement('button');
     shotBtn.type = 'button';
     shotBtn.className = 'god-btn';
@@ -400,7 +492,43 @@
     noteEl.className = 'god-meta';
     noteEl.style.display = 'none';
 
+    const minimizeBtn = document.createElement('button');
+    minimizeBtn.type = 'button';
+    minimizeBtn.className = 'god-hud-minimize-btn';
+    minimizeBtn.textContent = '_';
+    minimizeBtn.title = 'Sembunyikan HUD';
+
+    minimizeBtn.addEventListener('click', () => {
+      hud.classList.add('minimized');
+      localStorage.setItem('god_hud_minimized', 'true');
+    });
+
+    fullContent.append(dragHandle, shotBtn, modeBtn, stopBtn, noteEl, minimizeBtn);
+
+    // Collapsed/Minimized View
+    const collapsedContent = document.createElement('div');
+    collapsedContent.className = 'god-hud-collapsed-content';
+    collapsedContent.title = 'Klik untuk menampilkan kembali HUD';
+
+    const collapsedIcon = document.createElement('span');
+    collapsedIcon.textContent = '⚡';
+    const collapsedText = document.createElement('span');
+    collapsedText.textContent = 'GoD';
+
+    collapsedContent.append(collapsedIcon, collapsedText);
+    collapsedContent.addEventListener('click', () => {
+      hud.classList.remove('minimized');
+      localStorage.setItem('god_hud_minimized', 'false');
+    });
+
+    hud.append(fullContent, collapsedContent);
+    document.body.appendChild(hud);
+
     const updateHud = (note = '') => {
+      const activeStatus = autoPilot
+        ? `⚡ (${autoSteps}/${MAX_AUTO_STEPS})`
+        : 'Manual';
+      collapsedText.textContent = activeStatus;
       modeBtn.textContent = autoPilot
         ? `⚡ Hybrid (${autoSteps}/${MAX_AUTO_STEPS})`
         : 'Manual';
@@ -436,9 +564,6 @@
     });
 
     stopBtn.addEventListener('click', () => triggerAbort('STOP'));
-
-    hud.append(shotBtn, modeBtn, stopBtn, noteEl);
-    document.body.appendChild(hud);
 
     chrome.storage.onChanged.addListener((changes) => {
       if (changes.autoPilot) {
