@@ -5,6 +5,8 @@ const autoEl = document.getElementById('autoPilot');
 const maxStepsEl = document.getElementById('maxSteps');
 const shotFormatEl = document.getElementById('shotFormat');
 const shotQualityEl = document.getElementById('shotQuality');
+const guardBlockEl = document.getElementById('guardBlock');
+const guardAllowEl = document.getElementById('guardAllow');
 const msgEl = document.getElementById('msg');
 const pairBtn = document.getElementById('pairBtn');
 
@@ -26,7 +28,15 @@ async function saveSettings(showMsg = true) {
   shotFormatEl.value = screenshotFormat;
   shotQualityEl.value = String(screenshotQuality);
   syncQualityState();
-  await chrome.storage.local.set({ maxAutoSteps, screenshotFormat, screenshotQuality });
+  const guardBlockPatterns = guardBlockEl.value.trim();
+  const guardAllowPatterns = guardAllowEl.value.trim();
+  await chrome.storage.local.set({
+    maxAutoSteps,
+    screenshotFormat,
+    screenshotQuality,
+    guardBlockPatterns,
+    guardAllowPatterns,
+  });
   if (showMsg) msgEl.textContent = 'Pengaturan disimpan.';
 }
 
@@ -38,6 +48,8 @@ async function init() {
     'maxAutoSteps',
     'screenshotFormat',
     'screenshotQuality',
+    'guardBlockPatterns',
+    'guardAllowPatterns',
   ]);
   if (saved.pairingCode) codeEl.value = saved.pairingCode;
   if (saved.defaultCwd) cwdEl.value = saved.defaultCwd;
@@ -45,6 +57,8 @@ async function init() {
   maxStepsEl.value = String(clamp(saved.maxAutoSteps, 1, 50, 12));
   shotFormatEl.value = saved.screenshotFormat === 'png' ? 'png' : 'jpg';
   shotQualityEl.value = String(clamp(saved.screenshotQuality, 1, 10, 7));
+  guardBlockEl.value = saved.guardBlockPatterns || '';
+  guardAllowEl.value = saved.guardAllowPatterns || '';
   syncQualityState();
 
   chrome.runtime.sendMessage({ type: 'HEALTH' }, (res) => {
@@ -71,6 +85,8 @@ autoEl.addEventListener('change', () => {
 maxStepsEl.addEventListener('change', () => saveSettings(true));
 shotFormatEl.addEventListener('change', () => saveSettings(true));
 shotQualityEl.addEventListener('change', () => saveSettings(true));
+guardBlockEl.addEventListener('change', () => saveSettings(true));
+guardAllowEl.addEventListener('change', () => saveSettings(true));
 
 pairBtn.addEventListener('click', async () => {
   await saveSettings(false);

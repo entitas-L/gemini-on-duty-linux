@@ -17,12 +17,13 @@
     .cap { font-size: 10.5px; padding: 2px 7px; border-radius: 5px; background: #1c1c21; border: 1px solid #27272a; color: #71717a; }
     .cap.on { border-color: #2563eb; color: #93c5fd; }
     label { display: block; font-size: 11px; color: #a1a1aa; margin: 8px 0 4px; }
-    input[type="text"], input[type="number"], select {
+    input[type="text"], input[type="number"], select, textarea {
       width: 100%; padding: 8px 10px; border-radius: 6px;
       border: 1px solid #27272a; background: #18181b; color: #fff;
       font-family: ui-monospace, monospace; font-size: 12px;
     }
-    input[type="text"]:focus, input[type="number"]:focus, select:focus { outline: none; border-color: #3b82f6; }
+    textarea { min-height: 48px; resize: vertical; line-height: 1.35; }
+    input[type="text"]:focus, input[type="number"]:focus, select:focus, textarea:focus { outline: none; border-color: #3b82f6; }
     input[type="number"]:disabled { opacity: 0.45; cursor: not-allowed; }
     .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
     .section-title {
@@ -85,6 +86,14 @@
       <input id="shotQuality" type="number" min="1" max="10" value="7" />
     </div>
   </div>
+
+  <div class="section-title">Custom Guard Rules (1 pola/baris)</div>
+
+  <label for="guardBlock">Jeda Tambahan (kata kunci atau /regex/i)</label>
+  <textarea id="guardBlock" placeholder="Contoh:&#10;docker rm&#10;git push --force"></textarea>
+
+  <label for="guardAllow">Pengecualian / Allowlist (opsional)</label>
+  <textarea id="guardAllow" placeholder="Contoh:&#10;rm -rf ./dist&#10;systemctl --user status"></textarea>
 
   <button id="pairBtn">Pair &amp; Simpan</button>
   <div id="msg"></div>

@@ -67,12 +67,36 @@
   ];
 
   const SENSITIVE_PATH_RE = /(\.ssh|\.gnupg|\.bashrc|\.zshrc|\.profile|\.config\/(systemd|fish|autostart|gemini-on-duty))/i;
+  let customBlockMatchers = [];
+  let customAllowMatchers = [];
+
+  function parseCustomPatterns(rawText) {
+    return String(rawText || '')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line && !line.startsWith('#'))
+      .map((line) => {
+        const rxMatch = line.match(/^\/(.+)\/([gimsuy]*)$/);
+        if (rxMatch) {
+          try {
+            return { raw: line, test: (txt) => new RegExp(rxMatch[1], rxMatch[2]).test(txt) };
+          } catch {}
+        }
+        const lower = line.toLowerCase();
+        return { raw: line, test: (txt) => txt.toLowerCase().includes(lower) };
+      });
+  }
+
+  function isAllowedByCustomRule(text) {
+    return customAllowMatchers.some((m) => m.test(text));
+  }
 
   function getRiskReasons(actions) {
     const reasons = new Set();
     for (const step of actions) {
       if (step.type === 'fs') {
         const p = String(step.path || '');
+        if (isAllowedByCustomRule(p)) continue;
         if (step.action === 'delete') {
           reasons.add(`Hapus file/folder: ${p}`);
         }
@@ -85,11 +109,18 @@
             reasons.add(`Mengubah file konfigurasi/kredensial sensitif: ${p}`);
           }
         }
+        for (const m of customBlockMatchers) {
+          if (m.test(p)) reasons.add(`Custom Guard: ${m.raw}`);
+        }
       }
       if (step.type === 'exec') {
         const cmd = String(step.command || '');
+        if (isAllowedByCustomRule(cmd)) continue;
         for (const rule of SHELL_DANGER_RULES) {
           if (rule.re.test(cmd)) reasons.add(rule.label);
+        }
+        for (const m of customBlockMatchers) {
+          if (m.test(cmd)) reasons.add(`Custom Guard: ${m.raw}`);
         }
       }
     }
@@ -742,6 +773,12 @@
         maxAutoSteps = Number.isFinite(n) ? Math.min(50, Math.max(1, Math.round(n))) : 12;
         dirty = true;
       }
+      if (changes.guardBlockPatterns) {
+        customBlockMatchers = parseCustomPatterns(changes.guardBlockPatterns.newValue);
+      }
+      if (changes.guardAllowPatterns) {
+        customAllowMatchers = parseCustomPatterns(changes.guardAllowPatterns.newValue);
+      }
       if (dirty) updateHud();
     });
 
@@ -750,6 +787,8 @@
         autoPilot = Boolean(res.data.autoPilot);
         const n = Number(res.data.maxAutoSteps);
         if (Number.isFinite(n)) maxAutoSteps = Math.min(50, Math.max(1, Math.round(n)));
+        customBlockMatchers = parseCustomPatterns(res.data.guardBlockPatterns);
+        customAllowMatchers = parseCustomPatterns(res.data.guardAllowPatterns);
       }
       updateHud();
     });

@@ -12,6 +12,8 @@ async function getConfig() {
     maxAutoSteps,
     screenshotFormat,
     screenshotQuality,
+    guardBlockPatterns,
+    guardAllowPatterns,
   } = await chrome.storage.local.get([
     'serverUrl',
     'pairingCode',
@@ -20,6 +22,8 @@ async function getConfig() {
     'maxAutoSteps',
     'screenshotFormat',
     'screenshotQuality',
+    'guardBlockPatterns',
+    'guardAllowPatterns',
   ]);
   const stepsNum = Number(maxAutoSteps);
   const qualNum = Number(screenshotQuality);
@@ -31,6 +35,8 @@ async function getConfig() {
     maxAutoSteps: Number.isFinite(stepsNum) ? Math.min(50, Math.max(1, Math.round(stepsNum))) : 12,
     screenshotFormat: screenshotFormat === 'png' ? 'png' : 'jpg',
     screenshotQuality: Number.isFinite(qualNum) ? Math.min(10, Math.max(1, Math.round(qualNum))) : 7,
+    guardBlockPatterns: String(guardBlockPatterns || ''),
+    guardAllowPatterns: String(guardAllowPatterns || ''),
   };
 }
 
@@ -136,6 +142,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             autoPilot: cfg.autoPilot,
             paired: Boolean(cfg.pairingCode),
             maxAutoSteps: cfg.maxAutoSteps,
+            guardBlockPatterns: cfg.guardBlockPatterns,
+            guardAllowPatterns: cfg.guardAllowPatterns,
           },
         });
       }
