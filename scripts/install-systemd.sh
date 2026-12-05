@@ -21,7 +21,7 @@ After=graphical-session.target
 Type=simple
 WorkingDirectory=$REPO_DIR
 Environment=DISPLAY=$DISPLAY_VAL
-ExecStart=$NODE_BIN$REPO_DIR/companion/server.js
+ExecStart=$NODE_BIN $REPO_DIR/companion/server.js
 Restart=on-failure
 RestartSec=3
 
