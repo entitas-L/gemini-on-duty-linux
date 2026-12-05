@@ -1,6 +1,6 @@
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import os from 'node:os';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,7 +9,7 @@ const HOST = '127.0.0.1';
 const PORT = Number(process.env.GOD_PORT) || 43123;
 const DEFAULT_TIMEOUT_MS = 120_000;
 const MAX_OUTPUT_BYTES = 256 * 1024;
-const SHELL_BIN = process.env.GOD_SHELL || '/bin/bash';
+const SHELL_BIN = process.env.GOD_SHELL || (fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh');
 const X11_DISPLAY = process.env.DISPLAY || ':0';
 const WAYLAND_DISPLAY = process.env.WAYLAND_DISPLAY || '';
 const IS_WAYLAND = Boolean(WAYLAND_DISPLAY) || process.env.XDG_SESSION_TYPE === 'wayland';
@@ -44,7 +44,32 @@ function expandPath(p) {
 }
 
 function hasCommand(cmd) {
-  return spawnSync('which', [cmd], { stdio: 'ignore' }).status === 0;
+  if (!cmd) return false;
+  if (cmd.includes('/')) {
+    try {
+      fs.accessSync(cmd, fs.constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  const dirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const dir of dirs) {
+    try {
+      fs.accessSync(path.join(dir, cmd), fs.constants.X_OK);
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
+function installHint(pkg) {
+  if (hasCommand('pacman')) return `sudo pacman -S ${pkg}`;
+  if (hasCommand('apt-get')) return `sudo apt install ${pkg}`;
+  if (hasCommand('dnf')) return `sudo dnf install ${pkg}`;
+  if (hasCommand('zypper')) return `sudo zypper install ${pkg}`;
+  if (hasCommand('apk')) return `sudo apk add ${pkg}`;
+  return `pasang paket '${pkg}' lewat package manager distro Anda`;
 }
 
 function copyToClipboard(text) {
@@ -55,6 +80,9 @@ function copyToClipboard(text) {
   } else if (hasCommand('xclip')) {
     cmd = 'xclip';
     args = ['-selection', 'clipboard'];
+  } else if (hasCommand('xsel')) {
+    cmd = 'xsel';
+    args = ['--clipboard', '--input'];
   }
   if (!cmd) return false;
   const proc = spawn(cmd, args, {
@@ -85,8 +113,8 @@ function readFromClipboard(timeoutMs = 5_000) {
     }
     if (!cmd) {
       return reject(new Error(IS_WAYLAND
-        ? "Tool 'wl-paste' belum terpasang. Jalankan: sudo pacman -S wl-clipboard"
-        : "Tool 'xclip' belum terpasang. Jalankan: sudo pacman -S xclip"));
+        ? `Tool 'wl-paste' belum terpasang. Jalankan: ${installHint('wl-clipboard')}`
+        : `Tool 'xclip' atau 'xsel' belum terpasang. Jalankan: ${installHint('xclip')}`));
     }
 
     const child = spawn(cmd, args, {
@@ -145,8 +173,8 @@ async function handleClipboard(body = {}) {
     const text = String(body.text ?? '');
     if (!copyToClipboard(text)) {
       throw new Error(IS_WAYLAND
-        ? "Tool 'wl-copy' belum terpasang. Jalankan: sudo pacman -S wl-clipboard"
-        : "Tool 'xclip' belum terpasang. Jalankan: sudo pacman -S xclip");
+        ? `Tool 'wl-copy' belum terpasang. Jalankan: ${installHint('wl-clipboard')}`
+        : `Tool 'xclip' atau 'xsel' belum terpasang. Jalankan: ${installHint('xclip')}`);
     }
     return { ok: true, action: 'write', bytes: Buffer.byteLength(text) };
   }
@@ -458,7 +486,7 @@ function runTool(bin, args, timeoutMs = 15_000) {
 async function handleGuiWayland(body) {
   const { action } = body;
   if (!hasCommand('ydotool')) {
-    throw new Error("Tool 'ydotool' belum terpasang untuk sesi Wayland. Jalankan: sudo pacman -S ydotool");
+    throw new Error(`Tool 'ydotool' belum terpasang untuk sesi Wayland. Jalankan: ${installHint('ydotool')}`);
   }
   switch (action) {
     case 'move':
@@ -557,19 +585,36 @@ async function handleGui(body) {
   }
 }
 
-// --- 4. SCREENSHOT (X11: maim | Wayland: grim -> Base64 JPEG default, opsional PNG) ---
+// --- 4. SCREENSHOT (X11: maim/scrot/import | Wayland: grim/spectacle/gnome-screenshot) ---
+function detectScreenshotTool() {
+  if (IS_WAYLAND) {
+    if (hasCommand('grim')) return 'grim';
+    if (hasCommand('spectacle')) return 'spectacle';
+    if (hasCommand('gnome-screenshot')) return 'gnome-screenshot';
+    return null;
+  }
+  if (hasCommand('maim')) return 'maim';
+  if (hasCommand('scrot')) return 'scrot';
+  if (hasCommand('import')) return 'import';
+  return null;
+}
+
 function takeScreenshot(body = {}) {
   return new Promise((resolve, reject) => {
-    const fmt = body.format === 'png' ? 'png' : 'jpg';
-    const mime = fmt === 'png' ? 'image/png' : 'image/jpeg';
-    let bin = 'maim';
-    let args = [];
+    const tool = detectScreenshotTool();
+    if (!tool) {
+      return reject(new Error(IS_WAYLAND
+        ? `Tool screenshot Wayland belum terpasang (grim/spectacle/gnome-screenshot). Jalankan: ${installHint('grim')}`
+        : `Tool screenshot X11 belum terpasang (maim/scrot). Jalankan: ${installHint('maim')}`));
+    }
 
-    if (IS_WAYLAND) {
-      if (!hasCommand('grim')) {
-        return reject(new Error("Tool 'grim' belum terpasang untuk Wayland. Jalankan: sudo pacman -S grim"));
-      }
-      bin = 'grim';
+    const fmt = body.format === 'png' ? 'png' : 'jpg';
+    let mime = fmt === 'png' ? 'image/png' : 'image/jpeg';
+    let bin = tool;
+    let args = [];
+    let tmpFile = null;
+
+    if (tool === 'grim') {
       args = ['-t', fmt === 'png' ? 'png' : 'jpeg'];
       if (fmt === 'jpg') {
         const rawQ = Number(body.quality) || 7;
@@ -578,10 +623,14 @@ function takeScreenshot(body = {}) {
       }
       if (body.geometry) args.push('-g', String(body.geometry));
       args.push('-');
-    } else {
-      if (!hasCommand('maim')) {
-        return reject(new Error("Tool 'maim' belum terpasang. Jalankan: sudo pacman -S maim"));
-      }
+    } else if (tool === 'spectacle') {
+      tmpFile = path.join(os.tmpdir(), `god-shot-${crypto.randomBytes(4).toString('hex')}.${fmt}`);
+      args = ['-b', '-n', '-f', '-o', tmpFile];
+    } else if (tool === 'gnome-screenshot') {
+      mime = 'image/png';
+      tmpFile = path.join(os.tmpdir(), `god-shot-${crypto.randomBytes(4).toString('hex')}.png`);
+      args = ['-f', tmpFile];
+    } else if (tool === 'maim') {
       args = [`--format=${fmt}`];
       if (fmt === 'jpg') {
         const q = Math.min(10, Math.max(1, Number(body.quality) || 7));
@@ -590,6 +639,17 @@ function takeScreenshot(body = {}) {
       if (body.geometry) args.push('-g', String(body.geometry));
       if (body.windowId) args.push('-i', String(body.windowId));
       if (body.hideCursor) args.push('-u');
+    } else if (tool === 'scrot') {
+      tmpFile = path.join(os.tmpdir(), `god-shot-${crypto.randomBytes(4).toString('hex')}.${fmt}`);
+      if (fmt === 'jpg') {
+        const rawQ = Number(body.quality) || 7;
+        const scrotQ = rawQ <= 10 ? Math.min(100, Math.max(10, rawQ * 10)) : Math.min(100, Math.max(1, rawQ));
+        args.push('-q', String(scrotQ));
+      }
+      args.push(tmpFile);
+    } else if (tool === 'import') {
+      tmpFile = path.join(os.tmpdir(), `god-shot-${crypto.randomBytes(4).toString('hex')}.${fmt}`);
+      args = ['-window', body.windowId ? String(body.windowId) : 'root', tmpFile];
     }
 
     const child = spawn(bin, args, { detached: true, env: baseEnv(), stdio: ['ignore', 'pipe', 'pipe'] });
@@ -599,7 +659,7 @@ function takeScreenshot(body = {}) {
     const chunks = [];
     let errText = '';
     let timedOut = false;
-    child.stdout.on('data', (d) => chunks.push(d));
+    if (!tmpFile) child.stdout.on('data', (d) => chunks.push(d));
     child.stderr.on('data', (d) => { errText += d.toString('utf8'); });
 
     const timer = setTimeout(() => {
@@ -614,16 +674,31 @@ function takeScreenshot(body = {}) {
 
     child.on('error', (err) => {
       cleanup();
+      if (tmpFile) { try { fs.unlinkSync(tmpFile); } catch {} }
       reject(err);
     });
 
     child.on('close', (code) => {
       cleanup();
-      if (entry.aborted) return reject(new Error('Dihentikan pengguna (ABORT)'));
-      if (timedOut) return reject(new Error(`${bin} timeout setelah 15 detik`));
-      if (code !== 0) return reject(new Error(errText.trim() || `${bin} exit ${code}`));
-      const buf = Buffer.concat(chunks);
-      resolve({ ok: true, mime, bytes: buf.length, base64: buf.toString('base64') });
+      if (entry.aborted) {
+        if (tmpFile) { try { fs.unlinkSync(tmpFile); } catch {} }
+        return reject(new Error('Dihentikan pengguna (ABORT)'));
+      }
+      if (timedOut) {
+        if (tmpFile) { try { fs.unlinkSync(tmpFile); } catch {} }
+        return reject(new Error(`${bin} timeout setelah 15 detik`));
+      }
+      if (code !== 0) {
+        if (tmpFile) { try { fs.unlinkSync(tmpFile); } catch {} }
+        return reject(new Error(errText.trim() || `${bin} exit ${code}`));
+      }
+      try {
+        const buf = tmpFile ? fs.readFileSync(tmpFile) : Buffer.concat(chunks);
+        if (tmpFile) { try { fs.unlinkSync(tmpFile); } catch {} }
+        resolve({ ok: true, tool, mime, bytes: buf.length, base64: buf.toString('base64') });
+      } catch (err) {
+        reject(err);
+      }
     });
   });
 }
@@ -690,8 +765,9 @@ const server = http.createServer(async (req, res) => {
         shell: true,
         fs: true,
         gui: IS_WAYLAND ? hasCommand('ydotool') : hasCommand('xdotool'),
-        screenshot: IS_WAYLAND ? hasCommand('grim') : hasCommand('maim'),
-        clipboard: IS_WAYLAND ? hasCommand('wl-copy') : hasCommand('xclip'),
+        screenshot: Boolean(detectScreenshotTool()),
+        screenshotTool: detectScreenshotTool(),
+        clipboard: IS_WAYLAND ? hasCommand('wl-copy') : (hasCommand('xclip') || hasCommand('xsel')),
       },
     }, origin);
   }
